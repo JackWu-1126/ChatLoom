@@ -1,11 +1,17 @@
+import contextlib
+import os
+import subprocess
+import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, event, inspect, select, text
 
 from app import broadcasts, journeys
 from app.channels import line, meta
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import Broadcast, Contact
 
 from .conftest import ADMIN
@@ -416,3 +422,103 @@ def test_scheduler_tick_ends_with_backlog_of_failures(client, monkeypatch):  # r
     with SessionLocal() as db:
         statuses = {b.status for b in db.scalars(select(Broadcast)).all()}
     assert statuses == {"failed"}
+
+
+# ---- atomic claim / cancel (races injected between the read and the UPDATE) -----------------
+
+
+@contextlib.contextmanager
+def race_before_update(sql):
+    """Run `sql` on another connection (committed) right before the next UPDATE on broadcasts is executed."""
+    state = {"armed": True}
+
+    def hook(conn, cursor, statement, parameters, context, executemany):
+        if state["armed"] and statement.lstrip().upper().startswith("UPDATE BROADCASTS"):
+            state["armed"] = False  # the competing statement is itself an UPDATE
+            with engine.begin() as other:
+                other.execute(text(sql))
+
+    event.listen(engine, "before_cursor_execute", hook)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", hook)
+    assert state["armed"] is False, "the race was never injected"
+
+
+def scheduled_for_race(client):
+    bot = make_bot(client)
+    add_contact(bot["id"])
+    when = future()
+    bc = post(client, bot["id"], scheduled_at=iso(when)).json()
+    return bc, when
+
+
+def test_cancel_between_select_and_claim_sends_nothing(client, multicasts):
+    bc, when = scheduled_for_race(client)
+    with race_before_update(f"UPDATE broadcasts SET status='cancelled' WHERE id={bc['id']}"):
+        assert run(when) == 0
+    assert multicasts == [] and get_bc(bc["id"]).status == "cancelled"
+
+
+def test_other_worker_claims_between_select_and_claim_sends_nothing(client, multicasts):
+    bc, when = scheduled_for_race(client)
+    with race_before_update(f"UPDATE broadcasts SET status='sending' WHERE id={bc['id']}"):
+        assert run(when) == 0
+    assert multicasts == [] and get_bc(bc["id"]).status == "sending"
+
+
+def test_claim_before_cancel_update_gives_409_and_status_stays(client, multicasts):
+    bc, _ = scheduled_for_race(client)
+    with race_before_update(f"UPDATE broadcasts SET status='sending' WHERE id={bc['id']}"):
+        r = client.post(f"/api/admin/broadcasts/{bc['id']}/cancel", headers=ADMIN)
+    assert r.status_code == 409
+    assert get_bc(bc["id"]).status == "sending"
+
+
+# ---- rollback before marking failed (rule g) ----------------------------------------------
+
+
+def test_failure_after_line_succeeded_still_ends_failed(client, monkeypatch):  # rule g: needs db.rollback()
+    bot = make_bot(client)
+    client.patch(f"/api/admin/bots/{bot['id']}", json={"meta_page_token": "PT"}, headers=ADMIN)
+    add_contact(bot["id"], "line", "U1")
+    add_contact(bot["id"], "messenger", "M1")
+    monkeypatch.setattr(line.LineClient, "multicast", lambda self, ids, msgs: None)
+
+    def bug(self, path, payload):
+        raise ValueError("meta bug")
+
+    monkeypatch.setattr(meta.MetaClient, "_post", bug)
+    when = future()
+    bc = post(client, bot["id"], scheduled_at=iso(when)).json()
+    assert run(when) == 1
+    row = get_bc(bc["id"])
+    assert row.status == "failed" and "meta bug" in row.error
+
+
+# ---- migration on a pre-migration database ----------------------------------------------
+
+
+def test_prepare_database_on_pre_migration_database(tmp_path):
+    """Tables exist without alembic_version (made by create_all): startup must stamp 0001 and reach 0003."""
+    db_file = tmp_path / "old.db"
+    url = f"sqlite:///{db_file.as_posix()}"
+    backend = Path(__file__).resolve().parent.parent
+    script = (
+        "import sys; sys.path.insert(0, " + repr(str(backend)) + ")" + chr(10)
+        + "from app import models" + chr(10)
+        + "from app.db import Base, engine, prepare_database" + chr(10)
+        + "Base.metadata.create_all(engine)" + chr(10)
+        + "prepare_database()" + chr(10)
+    )
+    env = {**os.environ, "CHATLOOM_DATABASE_URL": url, "CHATLOOM_SCHEDULER_INTERVAL": "0"}
+    r = subprocess.run([sys.executable, "-c", script], cwd=backend, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    check = create_engine(url)
+    insp = inspect(check)
+    assert "scheduled_at" in {c["name"] for c in insp.get_columns("broadcasts")}
+    assert "ix_broadcasts_scheduled_at" in {i["name"] for i in insp.get_indexes("broadcasts")}
+    with check.connect() as c:
+        assert c.execute(text("select version_num from alembic_version")).scalar() == "0003"
+    check.dispose()

@@ -17,8 +17,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("broadcasts", sa.Column("scheduled_at", app.models.UTCDateTime(), nullable=True))
-    op.create_index(op.f("ix_broadcasts_scheduled_at"), "broadcasts", ["scheduled_at"], unique=False)
+    # A pre-migration database was already completed from the current models by add_missing_columns()
+    # (which adds this column and index) before being stamped 0001, so create each only if missing.
+    insp = sa.inspect(op.get_bind())
+    if "scheduled_at" not in {c["name"] for c in insp.get_columns("broadcasts")}:
+        op.add_column("broadcasts", sa.Column("scheduled_at", app.models.UTCDateTime(), nullable=True))
+    if "ix_broadcasts_scheduled_at" not in {i["name"] for i in insp.get_indexes("broadcasts")}:
+        op.create_index(op.f("ix_broadcasts_scheduled_at"), "broadcasts", ["scheduled_at"], unique=False)
 
 
 def downgrade() -> None:
