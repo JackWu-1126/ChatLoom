@@ -60,6 +60,12 @@ test("broadcast history shows each status, red only for failed, and the right ti
   await page.getByRole("link", { name: "分眾推播" }).click();
   await expect(page.getByRole("row")).toHaveCount(ROWS.length + 1);
 
+  // The normal colors, read from elements outside the table that are certainly normal: the card heading (body text
+  // color, --text) and a "muted" hint paragraph (--muted). The table rows use the same two (name/count and time).
+  const colorOf = (loc: import("@playwright/test").Locator) => loc.evaluate((e) => getComputedStyle(e).color);
+  const normal = [await colorOf(page.getByRole("heading", { name: "推播紀錄" })), await colorOf(page.getByText("條件會一層層疊加"))];
+  expect(normal, "the reference colors are not red").not.toContain(DANGER);
+
   for (const [name, label, iso] of ROWS) {
     const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
     const cells = row.getByRole("cell");
@@ -71,7 +77,12 @@ test("broadcast history shows each status, red only for failed, and the right ti
       const statusColors = await cells.nth(3).evaluate((td) => [td, ...td.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
       // If the CSS red ever changes, DANGER stops matching and this fails: that is the signal to update it.
       expect(statusColors, "failed status is red").toContain(DANGER);
-    } else expect(rowColors, `${name} has no red anywhere in its row`).not.toContain(DANGER);
+    } else {
+      // Allow-list: a row that is not failed may only use the two normal text colors, so any other color (red in any
+      // notation, white text on a red badge, ...) fails.
+      const odd = [...new Set(rowColors.filter((c) => !normal.includes(c)))];
+      expect(odd, `${name} uses colors other than the normal text colors ${JSON.stringify(normal)}`).toEqual([]);
+    }
 
     if (iso === null) await expect(cells.nth(4), `${name} time is blank`).toHaveText("");
     else {
