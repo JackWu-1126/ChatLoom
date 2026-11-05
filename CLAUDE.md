@@ -1,0 +1,58 @@
+# ChatLoom — 給接手的 Claude
+
+原創的對話式行銷／客服平台，功能參考 BotBonnie（台灣 LINE/Messenger 聊天機器人平台）。
+**只參考功能與流程，不可使用 BotBonnie / Appier 的名稱、商標、文案、圖像。** ChatLoom 是暫名，集中在 `backend/app/config.py` 的 `PRODUCT_NAME` 與 `frontend/src/brand.ts`。
+
+## 必讀
+- `docs/REFERENCE_INVENTORY.md`：參考產品的功能盤點（REA 擷取公開網站，後台未觀察）。
+- `docs/ROADMAP.md`：各階段範圍與進度。
+- `README.md`：架構、啟動、LINE 串接步驟。
+
+## 使用者決定（2026-11-02）
+- 四個模組都要：腳本＋WebChat、標籤／推播／即時客服、AI 客服 Agent、行銷套件＋用戶旅程。
+- Phase 2 範圍（2026-11-02 確認）：全部四項（核心問答、測試面板、AI 貼標、AI 分析）；檢索用本機 BM25（不接 embedding）；AI 掛在「未命中關鍵字」＋腳本節點；API key 用環境變數，可每個機器人覆寫。
+- AI 預設模型改為 `claude-sonnet-5-5`（2026-11-02）。
+- Phase 3 範圍（2026-11-02 確認）：問卷表單、輪盤＋刮刮樂、集點卡＋每日簽到、序號（發放＋驗證）＋好友邀請；遊戲／集點等用「網頁小活動頁」（帶簽章連結辨識用戶，不用 LIFF）；發票登錄這輪不做。
+- Phase 4 範圍（2026-11-02 確認）：用戶旅程核心（觸發／條件／等待／推送＋排程器＋節點成效）、A/B 實驗＋旅程模板、導流工具（帶參數 QR／短網址）、數據報表（用戶指標、互動熱點、客服報表）；旅程觸發只用平台內事件，不做網站追蹤碼。
+- 之後項目的順序（2026-11-02）：先做「多使用者與權限」。角色＝管理員／行銷／客服；Email＋密碼登入；第一位管理員要用 CHATLOOM_ADMIN_TOKEN 建立；管理金鑰保留為系統金鑰。
+- 2026-11-02 使用者要求把剩下三項都做：客服指派與績效 → Messenger／IG → Postgres 與部署（依此順序）。
+- 第一個真實渠道：LINE 官方帳號。
+- 技術：Python 後端（FastAPI + SQLAlchemy 2 + SQLite），React + Vite + TS + @xyflow/react 後台。
+- 介面語言：繁體中文。
+
+## 現況
+- ROADMAP 全部完成（Phase 1–4、多使用者權限、客服指派、Messenger／IG、Postgres 部署）。`backend` 44 個 pytest 在 SQLite 與 PostgreSQL 16 都通過；前端 `tsc`、build 通過；docker compose 整套已實際啟動驗證（兩個 worker 旅程不重複推送）。
+- LINE、Meta 都只用 mock 測過；Claude API 只用假替身測過（本機沒有 key），真實回答品質尚未驗證。
+- ROADMAP「之後（尚未排定）」的項目開始前先跟使用者確認。
+- 使用者曾用系統 Python 跑舊版後端導致新 API 不存在；啟動一律用 `backend\.venv\Scripts\python -m uvicorn app.main:app --reload`。
+
+## 慣例
+- 腳本圖格式 = React Flow 的 nodes/edges；出口 handle id 必須與 `backend/app/engine.py` 的 `_next()` 一致（`next`、`btn-i`、`rule-i`、`else`、`branch-i`），前端定義在 `frontend/src/flow/nodeTypes.ts`。
+- 訊息格式為渠道中立的 dict（見 engine.py 檔頭），各渠道在 `app/channels/` 轉換。
+- `ai` 節點出口 handle id 是 `handoff`；contact.state `{"await": "ai"}` 表示停在 AI 節點。
+- `campaign` 節點出口是 `next`；問卷進行中 contact.state 為 `{"await": "survey", campaign_id, q, answers, ...}`，選項按鈕 payload 為 `svy:{campaign}:{q}:{option}`。
+- 活動各類型的 `settings` 欄位說明在 `app/campaigns.py` 檔頭；顧客頁是原生 JS（`app/static/campaign.js`），不經 Vite。
+- 時間欄位一律用 `models.UTCDateTime`（存無時區 UTC、讀回帶 UTC），API 輸出的 isoformat 才會有 `+00:00`。
+- 旅程節點格式寫在 `app/journeys.py` 檔頭；出口 handle：condition 是 `yes`/`no`，split 是 `branch-i`，其餘 `next`。前端定義在 `frontend/src/journey/journeyTypes.ts`。
+- 事件只建立 JourneyRun（wake_at=now），實際推送都由 `journeys.run_due()` 執行；測試裡 `CHATLOOM_SCHEDULER_INTERVAL=0` 關掉背景執行緒，用 `run_due(db, now=...)` 推進時間。
+- 傳訊一律透過 `conversation.push()`／`deliver()`，渠道錯誤統一是 `channels.base.ChannelError`（LineError、MetaError 都繼承它）。
+- 轉真人一律呼叫 `engine.open_handoff()`，它會建立 Handoff 紀錄並觸發自動指派（`assignment.auto_assign`）。
+- 旅程事件掛點：`tags.add_tags`（貼標、轉換）、`conversation.receive`（follow）、`campaigns._log`（參加活動）、`links.attribute`（導流加入）。
+- 呼叫 Claude 一律經過 `app/ai.py` 的 `call_claude()`，測試用 monkeypatch 替換（見 `tests/test_ai.py` 的 FakeClaude），不要在測試打真 API。
+- **資料庫結構變更一律寫 Alembic 遷移**：改 models 後在 backend 跑 `alembic revision --autogenerate -m "..."`，檢查產生的檔案，再 `alembic check`。啟動時 `db.prepare_database()` 會自動升級；`add_missing_columns()` 只用於接軌「遷移出現前」的舊開發資料庫，不要再依賴它加新欄位。
+- 程式要同時相容 SQLite 與 PostgreSQL：不要對 Boolean 做 sum（用 `case`）、字串欄位注意長度（PG 會檢查）、新的 Contact/Tag 名稱等外部輸入要截斷。
+- 後台 API 都在 `/api/admin`，用 `Authorization: Bearer <session>` 或系統金鑰 `X-Admin-Token`（測試都用系統金鑰）。`admin.require_admin` 會依 `auth.authorize` 檢查角色與路徑參數對應的機器人；新增路由時：路徑參數用 `auth._SCOPED` 裡的名稱才會被檢查機器人範圍，客服可寫入的路由要加進 `auth.AGENT_WRITES`，只限管理員的加進 `ADMIN_ONLY`。
+- 公開端點：LINE webhook、WebChat、活動頁 `/c`、導流 `/l`、旅程點擊 `/j`、`/api/auth/*`。
+- 新功能要附 pytest。
+
+## 驗證
+改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移，以及建置前端。
+
+## 必須先問使用者
+- commit 到 `master`、merge 和 push。
+- 新增相依套件。
+- 對真實的 LINE、Meta 帳號或 Claude API 發送請求。
+- 刪除或覆寫 `backend/chatloom.db`。
+
+## 分工
+多 agent 流程用 `/delegate`，只有使用者要求時才用。小改動直接在主對話做。

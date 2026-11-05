@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# ChatLoom 的驗證入口。只有最後印出 PASS 才算通過。
+# 通過不代表 LINE、Meta、Claude API 的真實串接正常：測試裡都是 mock 或假替身。
+set -u
+cd "$(dirname "$0")/.."
+
+# worktree 和 check-verify.sh 的副本都沒有 .venv，要取用主專案的環境；程式碼仍是目前目錄的版本。
+if [ -n "${VERIFY_SOURCE_ROOT:-}" ]; then
+  SOURCE_ROOT="$VERIFY_SOURCE_ROOT"
+  IN_MUTATION_COPY=1
+else
+  SOURCE_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+  IN_MUTATION_COPY=0
+fi
+
+PY="$SOURCE_ROOT/backend/.venv/Scripts/python.exe"
+if [ ! -x "$PY" ]; then
+  echo "FAIL: backend virtual environment not found at $PY"
+  exit 1
+fi
+
+# 遷移檢查用暫存資料庫，不碰開發用的 backend/chatloom.db；平行驗證也不會互相覆蓋。
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+MIGRATION_DB="sqlite:///$(cygpath -m "$SCRATCH")/migration-check.db"
+
+export PY MIGRATION_DB IN_MUTATION_COPY
+
+backend_tests() {
+  cd backend && "$PY" -m pytest -q -x
+}
+
+migrations_match_models() {
+  cd backend &&
+    CHATLOOM_DATABASE_URL="$MIGRATION_DB" "$PY" -m alembic upgrade head &&
+    CHATLOOM_DATABASE_URL="$MIGRATION_DB" "$PY" -m alembic check
+}
+
+frontend_build() {
+  cd frontend || return 1
+  if [ ! -d node_modules ]; then
+    if [ "$IN_MUTATION_COPY" = 1 ]; then
+      # 每項破壞都重裝太慢。前端檢查要在主專案或 worktree 跑才有效。
+      echo "SKIPPED: no node_modules in the mutation copy"
+      return 0
+    fi
+    npm ci || return 1
+  fi
+  npx tsc -b && npx vite build
+}
+
+export -f backend_tests migrations_match_models frontend_build
+
+# 每項一行，格式：名稱|指令。
+CHECKS=(
+  "backend tests|backend_tests"
+  "migrations match models|migrations_match_models"
+  "frontend build|frontend_build"
+)
+
+for check in "${CHECKS[@]}"; do
+  name="${check%%|*}"
+  command="${check#*|}"
+  echo "== $name"
+  if ! bash -c "$command"; then
+    echo "FAIL: $name"
+    exit 1
+  fi
+done
+
+echo "PASS"

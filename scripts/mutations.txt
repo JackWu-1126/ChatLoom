@@ -1,0 +1,10 @@
+# 每行一項故意的破壞，用來確認 verify.sh 真的會失敗。
+# 格式：名稱|檔案|sed 表達式
+# 這份清單在副本裡執行，副本會跳過前端建置，所以這裡只放後端項目。
+line signature always valid|backend/app/channels/line.py|s/return hmac.compare_digest(base64.b64encode(digest).decode(), signature)/return True/
+meta signature always valid|backend/app/channels/meta.py|s/return hmac.compare_digest(digest, header\[7:\])/return True/
+any password accepted|backend/app/auth.py|s/return hmac.compare_digest(got.hex(), digest)/return True/
+any admin token accepted|backend/app/auth.py|s/if admin_token and hmac.compare_digest(admin_token, ADMIN_TOKEN):/if admin_token:/
+agent limit off by one|backend/app/assignment.py|s/counts.get(u.id, 0) < cfg.max_open/counts.get(u.id, 0) <= cfg.max_open/
+off-duty agents assigned|backend/app/assignment.py|s/(not cfg.only_on_duty or on_duty(u))/True/
+model changed without migration|backend/app/models.py|s/^    __tablename__ = "bots"$/    __tablename__ = "bots"\n    verify_probe: Mapped[str | None] = mapped_column(String(10), nullable=True)/

@@ -1,0 +1,6 @@
+# DOMAIN=chat.example.com → Caddy gets and renews a Let's Encrypt certificate automatically.
+# DOMAIN=:80 → plain HTTP, for trying the stack locally.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy app:8000
+}
