@@ -206,3 +206,18 @@ def test_cascade_still_works_after_migration(mig):
         c.execute(text("DELETE FROM bots WHERE id = 1"))
     with eng.connect() as c:
         assert c.execute(text("SELECT count(*) FROM contacts")).scalar() == 0
+
+
+def test_refuses_to_run_when_foreign_keys_cannot_be_disabled(mig):
+    """With a write already pending in the caller's transaction SQLite ignores the pragma; do not migrate blind."""
+    eng, cfg = mig
+    before = _at_0001_with_data(eng, cfg)
+    with pytest.raises(RuntimeError, match="Cannot disable SQLite foreign keys"):
+        with eng.begin() as conn:
+            conn.execute(text("UPDATE bots SET name = name"))
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "head")
+    cfg.attributes.pop("connection")
+    assert _version(eng) == "0001"
+    _assert_preserved(eng, before)
+    _assert_fk_on_everywhere(eng)
