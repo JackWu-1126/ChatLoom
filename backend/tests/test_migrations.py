@@ -39,7 +39,7 @@ BOOM_HEADER = 'revision = "0004"\ndown_revision = "0003"\nbranch_labels = None\n
 
 
 def _make_engine(path: Path):
-    eng = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+    eng = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False, "timeout": 0.3})
 
     @event.listens_for(eng, "connect")
     def _fk_on(dbapi_conn, _record):  # same as app/db.py
@@ -98,6 +98,8 @@ def _assert_fk_on_everywhere(eng) -> None:
     conns = [eng.connect() for _ in range(3)]
     try:
         assert [c.exec_driver_sql("PRAGMA foreign_keys").scalar() for c in conns] == [1, 1, 1]
+        # and none was handed back in the manual-commit mode the migration used
+        assert [c.connection.dbapi_connection.isolation_level for c in conns] == ["", "", ""]
     finally:
         for c in conns:
             c.close()
@@ -297,6 +299,202 @@ def test_old_violation_in_a_rebuilt_table_is_not_new(mig, tmp_path):
     assert _version(eng) == "0004"
     with eng.connect() as c:
         assert c.execute(text("SELECT count(*) FROM contacts WHERE id = 99")).scalar() == 1
+    _assert_fk_on_everywhere(eng)
+
+
+def _assert_cascade_on_pooled_connections(eng) -> None:
+    """foreign_keys is 1 on every pooled connection and ON DELETE CASCADE really fires."""
+    _assert_fk_on_everywhere(eng)
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM bots WHERE id = 1"))
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM contacts WHERE id = 1")).scalar() == 0
+
+
+def test_lock_during_pre_check_still_restores_foreign_keys(mig):
+    import sqlite3
+
+    eng, cfg = mig
+    command.upgrade(cfg, "0001")
+    _seed(eng)
+    path = eng.url.database
+    other = sqlite3.connect(path, isolation_level=None)
+    other.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(Exception, match="locked"):
+            command.upgrade(cfg, "head")
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    assert _version(eng) == "0001"
+    _assert_cascade_on_pooled_connections(eng)
+
+
+def test_foreign_key_mismatch_fails_clearly_and_still_restores_foreign_keys(mig):
+    eng, cfg = mig
+    command.upgrade(cfg, "0001")
+    _seed(eng)
+    with eng.begin() as c:  # a child referencing a non-unique column: foreign_key_check itself errors
+        c.execute(text("CREATE TABLE zz_parent (a INTEGER)"))
+        c.execute(text("CREATE TABLE zz_child (b INTEGER REFERENCES zz_parent(a))"))
+    with pytest.raises(Exception, match="foreign key mismatch"):
+        command.upgrade(cfg, "head")
+    assert _version(eng) == "0001"
+    _assert_cascade_on_pooled_connections(eng)
+
+
+def test_refuses_when_a_raw_dbapi_transaction_is_open(mig):
+    """A transaction SQLAlchemy does not know about also makes the pragma a no-op: refuse, touch nothing."""
+    eng, cfg = mig
+    before = _at_0001_with_data(eng, cfg)
+    with eng.connect() as conn:
+        raw = conn.connection.dbapi_connection
+        raw.execute("BEGIN")
+        assert not conn.in_transaction() and raw.in_transaction
+        cfg.attributes["connection"] = conn
+        with pytest.raises(RuntimeError, match="Cannot disable SQLite foreign keys"):
+            command.upgrade(cfg, "head")
+        cfg.attributes.pop("connection")
+        assert raw.in_transaction  # not committed, not rolled back
+        assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        raw.execute("ROLLBACK")
+    assert _version(eng) == "0001"
+    _assert_preserved(eng, before)
+
+
+def test_extra_orphan_to_the_same_missing_parent_is_new(mig, tmp_path):
+    """Violations are compared as a multiset: a second orphan of an already-dangling parent is still new."""
+    eng, cfg = mig
+    command.upgrade(cfg, "head")
+    _seed(eng)
+    _orphan(eng)  # contact 99 -> bot 777
+    body = (
+        '    op.execute("INSERT INTO contacts (id, bot_id, channel, external_id, display_name, params, state, '
+        "inbox_status, note, created_at, last_seen_at) VALUES (100, 777, 'line', 'ORPHAN2', 'O', '{}', '{}', "
+        f"'open', '', '{TS}', '{TS}')\")\n"
+    )
+    bad = _boom_config(tmp_path, body)
+    with pytest.raises(RuntimeError, match="new foreign key violation"):
+        command.upgrade(bad, "head")
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM contacts WHERE id = 100")).scalar() == 0
+
+
+# ---- the whole upgrade or downgrade is one transaction, schema included -------------------------------------
+
+def _state(eng) -> dict:
+    with eng.connect() as c:
+        schema = sorted(tuple(r) for r in c.exec_driver_sql("SELECT type, name, sql FROM sqlite_master"))
+        names = {r[1] for r in schema}
+        version = (
+            [r[0] for r in c.exec_driver_sql("SELECT version_num FROM alembic_version")] if "alembic_version" in names else None
+        )
+    data = _snapshot(eng) if "contacts" in names else None
+    return {"schema": schema, "version": version, "data": data}
+
+
+def _revision_cfg(tmp_path, revisions: dict) -> tuple:
+    """Copy the migrations and add revisions {"0004": (down, upgrade_body), ...}. Returns (config, rewrite)."""
+    scripts = tmp_path / "migrations"
+    if not scripts.exists():
+        shutil.copytree(BACKEND / "migrations", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    for rev, (down, body) in revisions.items():
+        (scripts / "versions" / f"{rev}_x.py").write_text(
+            "import sqlalchemy as sa\nfrom alembic import op\n"
+            f'revision = "{rev}"\ndown_revision = "{down}"\nbranch_labels = None\ndepends_on = None\n'
+            f"def upgrade():\n{body}def downgrade():\n    pass\n"
+        )
+    c = Config(str(BACKEND / "alembic.ini"))
+    c.set_main_option("script_location", str(scripts))
+    c.attributes["configure_logger"] = False
+    return c
+
+
+ADD_COLUMN = '    op.add_column("bots", sa.Column("zzz", sa.Integer()))\n'
+BATCH = '    with op.batch_alter_table("contacts") as b:\n        b.alter_column("note", existing_type=sa.Text(), nullable=True)\n'
+BOOM = '    raise RuntimeError("boom")\n'
+NOOP = "    pass\n"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (ADD_COLUMN + BOOM, None),  # the failing migration starts with DDL
+        (BATCH + BOOM, None),  # ... or with a batch rebuild
+        (ADD_COLUMN, BOOM),  # an earlier DDL migration, then a later one fails
+        (BATCH, BOOM),  # an earlier batch migration, then a later one fails
+    ],
+    ids=["ddl_then_fail", "batch_then_fail", "ddl_migration_then_next_fails", "batch_migration_then_next_fails"],
+)
+def test_failed_upgrade_restores_schema_version_and_data_and_can_be_rerun(mig, tmp_path, first, second):
+    eng, cfg = mig
+    command.upgrade(cfg, "head")
+    _seed(eng)
+    before = _state(eng)
+    revs = {"0004": ("0003", first)}
+    if second is not None:
+        revs["0005"] = ("0004", second)
+    with pytest.raises(RuntimeError, match="boom"):
+        command.upgrade(_revision_cfg(tmp_path, revs), "head")
+    assert _state(eng) == before  # version, every table/index definition, every row
+    assert not [r for r in before["schema"] if "_alembic_tmp" in r[1]]
+    revs["0005" if second is not None else "0004"] = ("0004" if second is not None else "0003", NOOP)
+    command.upgrade(_revision_cfg(tmp_path, revs), "head")  # the fixed migration runs from a clean state
+    assert _version(eng) == ("0005" if second is not None else "0004")
+    _assert_fk_on_everywhere(eng)
+
+
+def test_migrations_run_in_manual_transaction_mode_inside_a_transaction(mig, tmp_path):
+    eng, cfg = mig
+    command.upgrade(cfg, "head")
+    probe = (
+        "    raw = op.get_bind().connection.dbapi_connection\n"
+        '    raise RuntimeError(f"iso={raw.isolation_level} in_tx={raw.in_transaction}")\n'
+    )
+    with pytest.raises(RuntimeError, match="iso=None in_tx=True"):
+        command.upgrade(_revision_cfg(tmp_path, {"0004": ("0003", probe)}), "head")
+    _assert_fk_on_everywhere(eng)  # also checks isolation_level is back to the default
+
+
+def test_failed_upgrade_of_empty_database_leaves_it_empty_and_can_be_rerun(mig, tmp_path):
+    eng, cfg = mig
+    before = _state(eng)
+    assert before["schema"] == []
+    bad = _revision_cfg(tmp_path, {"0004": ("0003", BOOM)})
+    with pytest.raises(RuntimeError, match="boom"):
+        command.upgrade(bad, "head")
+    assert _state(eng) == before  # not even alembic_version or the 29 tables
+    command.upgrade(_revision_cfg(tmp_path, {"0004": ("0003", NOOP)}), "head")
+    assert _version(eng) == "0004"
+
+
+def test_failed_downgrade_restores_schema_version_and_data_and_can_be_rerun(mig, tmp_path):
+    eng, cfg = mig
+    command.upgrade(cfg, "head")
+    _seed(eng)
+    before = _state(eng)
+    c = _revision_cfg(tmp_path, {})
+    f = tmp_path / "migrations" / "versions" / "0002_tighten_legacy_columns.py"
+    original = f.read_text(encoding="utf-8")
+    f.write_text(original + '    raise RuntimeError("boom")\n', encoding="utf-8")  # after 0002's batch downgrade
+    with pytest.raises(RuntimeError, match="boom"):  # 0003's downgrade (DDL) already ran first
+        command.downgrade(c, "0001")
+    assert _state(eng) == before
+    f.write_text(original, encoding="utf-8")
+    command.downgrade(c, "0001")
+    assert _version(eng) == "0001"
+    _assert_fk_on_everywhere(eng)
+
+
+def test_new_violation_after_leading_ddl_rolls_back_schema_too(mig, tmp_path):
+    eng, cfg = mig
+    command.upgrade(cfg, "head")
+    _seed(eng)
+    before = _state(eng)
+    bad = _revision_cfg(tmp_path, {"0004": ("0003", '    op.drop_table("bots")\n')})  # orphans every child table
+    with pytest.raises(RuntimeError, match="new foreign key violation"):
+        command.upgrade(bad, "head")
+    assert _state(eng) == before  # bots still exists
     _assert_fk_on_everywhere(eng)
 
 

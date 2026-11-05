@@ -76,12 +76,27 @@ def _run_guarded(connection) -> None:
     was_on = connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
     if was_on and not _set_foreign_keys(connection, False):
         raise RuntimeError("Cannot disable SQLite foreign keys for the migration; refusing to run.")
-    before = _violations(connection)
-    if before:
-        log.warning("Database already has %d foreign key violation(s) before migrating; ignoring them.", sum(before.values()))
-    connection.commit()  # end the implicit transaction so Alembic manages (and commits) its own
+    # Everything after this point must be inside the try: whatever fails, the pragma has to be given back.
     try:
-        _run(connection, before)
+        before = _violations(connection)  # raises on e.g. "foreign key mismatch" or a locked database: not swallowed
+        if before:
+            log.warning("Database already has %d foreign key violation(s) before migrating; ignoring them.", sum(before.values()))
+        connection.commit()  # end the implicit transaction so Alembic manages (and commits) its own
+        dbapi = connection.connection.dbapi_connection
+        old_isolation = dbapi.isolation_level
+        # SQLite upgrades are ONE transaction: on failure everything, schema included, returns to the state before
+        # the upgrade, and the version stamp matches the schema. pysqlite does not open a transaction before DDL
+        # (only before DML), so it is switched to manual mode (isolation_level None) and _run issues BEGIN itself.
+        dbapi.isolation_level = None
+        try:
+            _run(connection, before)
+        finally:
+            try:
+                dbapi.isolation_level = old_isolation
+                if dbapi.isolation_level != old_isolation:
+                    raise RuntimeError("isolation_level not restored")
+            except Exception:
+                connection.invalidate()  # never hand a connection in manual-commit mode back to the pool
     finally:
         if was_on:
             try:
@@ -104,8 +119,10 @@ def _run(connection, violations_before: Counter | None = None) -> None:
         transaction_per_migration=False,
     )
     with context.begin_transaction():
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN")  # the DBAPI is in manual mode (see _run_guarded): DDL is in the transaction
         context.run_migrations()
-        if violations_before is not None:  # inside the transaction block, so a failure rolls back what it can
+        if violations_before is not None:  # inside the transaction block, so a failure rolls everything back
             new = _violations(connection) - violations_before
             if new:
                 raise RuntimeError(
