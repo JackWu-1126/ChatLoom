@@ -48,6 +48,8 @@
 ## 驗證
 改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移，以及建置前端。
 
+新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
+
 ## 必須先問使用者
 - commit 到 `master`、merge 和 push。
 - 新增相依套件。
