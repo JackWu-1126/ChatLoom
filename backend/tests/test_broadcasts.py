@@ -3,6 +3,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -522,3 +524,30 @@ def test_prepare_database_on_pre_migration_database(tmp_path):
     with check.connect() as c:
         assert c.execute(text("select version_num from alembic_version")).scalar() == "0003"
     check.dispose()
+
+
+# ---- the real scheduler loop (spec 4: each round also handles due broadcasts) ----------------
+
+
+def test_start_scheduler_loop_sends_due_broadcasts(client, multicasts, monkeypatch):
+    bot = make_bot(client)
+    add_contact(bot["id"])
+    bc = post(client, bot["id"], scheduled_at=iso(future())).json()
+    with SessionLocal() as db:  # make it due
+        db.get(Broadcast, bc["id"]).scheduled_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        db.commit()
+
+    # conftest sets the interval to 0 (no thread); use a fresh stop event. monkeypatch restores both afterwards.
+    monkeypatch.setattr(journeys, "SCHEDULER_INTERVAL", 0.05)
+    monkeypatch.setattr(journeys, "_stop", threading.Event())
+    thread = journeys.start_scheduler()
+    assert thread is not None
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and get_bc(bc["id"]).status != "sent":
+            time.sleep(0.05)
+    finally:
+        journeys.stop_scheduler()
+        thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert get_bc(bc["id"]).status == "sent" and multicasts == [["U1"]]
