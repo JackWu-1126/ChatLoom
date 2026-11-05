@@ -186,6 +186,7 @@ export interface Broadcast {
   error: string;
   created_at: string;
   sent_at: string | null;
+  scheduled_at?: string; // only present on broadcasts created with a schedule
 }
 
 export interface AiConfig {
