@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from .. import assignment
 from .. import schemas as s
 from ..audience import select_audience
+from ..broadcasts import build_outs, cancel_broadcast, deliver_broadcast
 from ..channels.base import ChannelError
 from ..channels.line import LineClient, LineError, to_line_messages
 from ..auth import Principal, authorize, principal
@@ -388,39 +389,25 @@ def list_broadcasts(bot_id: int, db: Session = Depends(get_db)):
 @router.post("/bots/{bot_id}/broadcasts")
 def send_broadcast(bot_id: int, body: s.BroadcastIn, db: Session = Depends(get_db)):
     bot = _bot(db, bot_id)
-    outs: list[dict[str, Any]] = []
-    if body.image_url:
-        outs.append({"type": "image", "url": body.image_url})
-    outs.append({"type": "text", "text": body.text, "buttons": []})
-    bc = Broadcast(bot_id=bot_id, name=body.name, conditions=body.conditions, message={"outs": outs})
+    bc = Broadcast(
+        bot_id=bot_id, name=body.name, conditions=body.conditions, message={"outs": build_outs(body.text, body.image_url)}
+    )
+    if body.scheduled_at is not None:
+        bc.status, bc.scheduled_at = "scheduled", body.scheduled_at  # sent later by run_due_broadcasts
+        db.add(bc)
+        db.commit()
+        return s.broadcast_out(bc)
     db.add(bc)
-    contacts, _ = select_audience(db, bot_id, body.conditions)
-
-    line_ids = [c.external_id for c in contacts if c.channel == "line"]
-    try:
-        if line_ids:
-            LineClient(bot.line_access_token).multicast(line_ids, to_line_messages(outs))
-        bc.status = "sent"
-    except LineError as exc:
-        bc.status, bc.error = "failed", str(exc)
-        contacts = [c for c in contacts if c.channel != "line"]
-
-    # Messenger / Instagram have no multicast: send one by one. Meta only allows promotional
-    # messages within 24 hours of the customer's last message, so some of these may be refused.
-    failed: list[str] = []
-    for c in [c for c in contacts if c.channel in ("messenger", "instagram")]:
-        try:
-            push(bot, c, outs)
-        except ChannelError as exc:
-            failed.append(str(exc))
-            contacts.remove(c)
-    if failed:
-        bc.error = (bc.error + "\n" if bc.error else "") + f"Messenger/Instagram {len(failed)} 人未送達：{failed[0][:200]}"
-
-    for c in contacts:
-        for out in outs:
-            record(db, c, "out", "broadcast", out)
-    bc.sent_count = len(contacts)
-    bc.sent_at = utcnow()
+    deliver_broadcast(db, bot, bc)
     db.commit()
+    return s.broadcast_out(bc)
+
+
+@router.post("/broadcasts/{broadcast_id}/cancel")
+def cancel_scheduled_broadcast(broadcast_id: int, db: Session = Depends(get_db)):
+    if db.get(Broadcast, broadcast_id) is None:
+        raise HTTPException(404, "broadcast not found")
+    if not cancel_broadcast(db, broadcast_id):
+        raise HTTPException(409, "只有排程中的推播可以取消")
+    bc = db.execute(select(Broadcast).where(Broadcast.id == broadcast_id).execution_options(populate_existing=True)).scalar_one()
     return s.broadcast_out(bc)

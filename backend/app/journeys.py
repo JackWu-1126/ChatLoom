@@ -327,6 +327,24 @@ def stats(db: Session, journey: Journey) -> dict[str, Any]:
 _stop = threading.Event()
 
 
+def scheduler_tick(session_factory) -> None:
+    """One scheduler round. Journeys and broadcasts are isolated: an error in one never skips the other."""
+    from .broadcasts import run_due_broadcasts  # function-level import avoids a circular import
+
+    try:
+        with session_factory() as db:
+            while run_due(db) == 200:  # keep going while there's a backlog
+                pass
+    except Exception:  # never let one bad run kill the scheduler
+        log.exception("journey scheduler tick failed")
+    try:
+        with session_factory() as db:
+            while run_due_broadcasts(db) == 50:  # every claimed row leaves "scheduled", so this ends
+                pass
+    except Exception:
+        log.exception("broadcast scheduler tick failed")
+
+
 def start_scheduler() -> threading.Thread | None:
     if SCHEDULER_INTERVAL <= 0:
         return None
@@ -334,12 +352,7 @@ def start_scheduler() -> threading.Thread | None:
 
     def loop() -> None:
         while not _stop.wait(SCHEDULER_INTERVAL):
-            try:
-                with SessionLocal() as db:
-                    while run_due(db) == 200:  # keep going while there's a backlog
-                        pass
-            except Exception:  # never let one bad run kill the scheduler
-                log.exception("journey scheduler tick failed")
+            scheduler_tick(SessionLocal)
 
     thread = threading.Thread(target=loop, name="journey-scheduler", daemon=True)
     thread.start()

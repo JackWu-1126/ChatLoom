@@ -1,7 +1,9 @@
 import os
 from typing import Any
 
-from pydantic import BaseModel, Field
+from datetime import datetime, timezone
+
+from pydantic import BaseModel, Field, field_validator
 
 from .models import AiConfig, Bot, Broadcast, Contact, Flow, KnowledgeItem, Message, Trigger
 from .channels.meta import verify_token as meta_verify_token
@@ -65,6 +67,22 @@ class BroadcastIn(BaseModel):
     conditions: list[dict[str, Any]] = []
     text: str = Field(min_length=1, max_length=5000)
     image_url: str = ""
+    scheduled_at: datetime | None = None  # future, timezone-aware; stored as UTC
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def _future_utc(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        if v.tzinfo is None or v.utcoffset() is None:
+            raise ValueError("scheduled_at must include a timezone")
+        try:
+            v = v.astimezone(timezone.utc)
+        except (OverflowError, ValueError):
+            raise ValueError("scheduled_at is out of range")
+        if v <= datetime.now(timezone.utc):
+            raise ValueError("scheduled_at must be in the future")
+        return v
 
 
 class WebchatSessionIn(BaseModel):
@@ -146,6 +164,7 @@ def broadcast_out(b: Broadcast) -> dict[str, Any]:
         "error": b.error,
         "created_at": b.created_at.isoformat(),
         "sent_at": b.sent_at.isoformat() if b.sent_at else None,
+        **({"scheduled_at": b.scheduled_at.astimezone(timezone.utc).isoformat()} if b.scheduled_at else {}),
     }
 
 
