@@ -1,7 +1,8 @@
+import logging
+from collections import Counter
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import event
 
 from app import models  # noqa: F401  (registers every table on Base.metadata)
 from app.db import Base, engine
@@ -11,14 +12,25 @@ config = context.config
 if config.config_file_name and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name)
 
+log = logging.getLogger("alembic.env")
+
 
 def run() -> None:
     connection = config.attributes.get("connection")
     if connection is not None:
-        _run_guarded(connection, owns_transaction=False)
+        if connection.dialect.name == "sqlite" and connection.in_transaction():
+            # SQLite ignores PRAGMA foreign_keys inside a transaction, so the guard below could not work, and we
+            # must not end or alter a transaction that belongs to the caller.
+            raise RuntimeError(
+                "Cannot run migrations on a SQLite connection that is already in a transaction "
+                "(e.g. from engine.begin()): foreign keys cannot be disabled inside it, and batch migrations "
+                "would silently delete child rows. End the transaction first (commit or roll back), "
+                "then pass the idle connection."
+            )
+        _run_guarded(connection)
         return
     with engine.connect() as conn:
-        _run_guarded(conn, owns_transaction=True)
+        _run_guarded(conn)
 
 
 def _set_foreign_keys(connection, on: bool) -> bool:
@@ -27,8 +39,32 @@ def _set_foreign_keys(connection, on: bool) -> bool:
     return connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == (1 if on else 0)
 
 
-def _run_guarded(connection, owns_transaction: bool) -> None:
-    """Run migrations with SQLite foreign keys off.
+def _violations(connection) -> Counter:
+    """Foreign key violations as a multiset keyed by (table, parent table, the row's FK column values).
+
+    PRAGMA foreign_key_check reports rowid and fkid, which can change when a table is rebuilt, so they are not
+    used as the key; the values of the offending foreign key columns are.
+    """
+    found: Counter = Counter()
+    fk_columns: dict = {}
+    for table, rowid, parent, fkid in connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall():
+        if table not in fk_columns:
+            rows = connection.exec_driver_sql(f'PRAGMA foreign_key_list("{table}")').fetchall()
+            by_id: dict = {}
+            for row in rows:  # (id, seq, table, from, to, ...)
+                by_id.setdefault(row[0], []).append(row[3])
+            fk_columns[table] = by_id
+        values = ()
+        cols = fk_columns[table].get(fkid)
+        if cols and rowid is not None:
+            select = ", ".join(f'"{c}"' for c in cols)
+            values = tuple(connection.exec_driver_sql(f'SELECT {select} FROM "{table}" WHERE rowid = ?', (rowid,)).fetchone() or ())
+        found[(table, parent, values)] += 1
+    return found
+
+
+def _run_guarded(connection) -> None:
+    """Run migrations with SQLite foreign keys off, then fail if the migration created new violations.
 
     SQLite's batch_alter_table drops and recreates the table; with foreign keys on, the DROP fires ON DELETE
     CASCADE and silently empties every child table. The application turns the pragma on for every connection
@@ -39,54 +75,42 @@ def _run_guarded(connection, owns_transaction: bool) -> None:
         return
     was_on = connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
     if was_on and not _set_foreign_keys(connection, False):
-        raise RuntimeError(
-            "Cannot disable SQLite foreign keys for the migration (is a transaction already open with writes?); "
-            "refusing to run, since batch migrations would silently delete child rows."
-        )
-    if owns_transaction:
-        connection.commit()  # end the implicit transaction so Alembic manages (and commits) its own
+        raise RuntimeError("Cannot disable SQLite foreign keys for the migration; refusing to run.")
+    before = _violations(connection)
+    if before:
+        log.warning("Database already has %d foreign key violation(s) before migrating; ignoring them.", sum(before.values()))
+    connection.commit()  # end the implicit transaction so Alembic manages (and commits) its own
     try:
-        _run(connection)
+        _run(connection, before)
     finally:
         if was_on:
-            _restore_foreign_keys(connection, owns_transaction)
+            try:
+                ok = _set_foreign_keys(connection, True)
+                connection.commit()
+                if not ok:
+                    connection.invalidate()  # never hand a connection without cascades back to the pool
+            except Exception:
+                connection.invalidate()
 
 
-def _restore_foreign_keys(connection, owns_transaction: bool) -> None:
-    try:
-        if owns_transaction:
-            ok = _set_foreign_keys(connection, True)
-            connection.commit()
-            if not ok:
-                connection.invalidate()  # never hand a connection without cascades back to the pool
-            return
-        # The caller owns the transaction: a pending write makes the pragma a no-op, and we must not end it.
-        if _set_foreign_keys(connection, True):
-            return
-    except Exception:
-        pass
-    # Re-enable it as soon as the caller's transaction ends and the connection goes back to the pool.
-    pool = connection.engine.pool
-    dbapi_conn = connection.connection.dbapi_connection
-
-    def reenable(conn, record, reset_state):
-        if conn is dbapi_conn:
-            conn.execute("PRAGMA foreign_keys=ON")
-            event.remove(pool, "reset", reenable)
-
-    event.listen(pool, "reset", reenable)
-
-
-def _run(connection) -> None:
+def _run(connection, violations_before: Counter | None = None) -> None:
     context.configure(
         connection=connection,
         target_metadata=Base.metadata,
         render_as_batch=connection.dialect.name == "sqlite",  # SQLite can't ALTER most things in place
         compare_type=True,
         user_module_prefix="app.models.",
+        transactional_ddl=True if connection.dialect.name == "sqlite" else None,
+        transaction_per_migration=False,
     )
     with context.begin_transaction():
         context.run_migrations()
+        if violations_before is not None:  # inside the transaction block, so a failure rolls back what it can
+            new = _violations(connection) - violations_before
+            if new:
+                raise RuntimeError(
+                    f"Migration left {sum(new.values())} new foreign key violation(s) (table, parent, values): {dict(new)}"
+                )
 
 
 if context.is_offline_mode():
