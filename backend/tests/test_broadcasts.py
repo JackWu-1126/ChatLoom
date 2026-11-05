@@ -412,6 +412,8 @@ def test_scheduler_tick_ends_with_backlog_of_failures(client, monkeypatch):  # r
         raise line.LineError("down")
 
     monkeypatch.setattr(line.LineClient, "multicast", boom)
+    # Building a real httpx.Client loads the CA bundle (~0.23s each, 28s for 120); multicast is stubbed, so skip it.
+    monkeypatch.setattr(line.LineClient, "__init__", lambda self, access_token, http=None: None)
     past = datetime.now(timezone.utc) - timedelta(minutes=1)
     with SessionLocal() as db:
         for i in range(120):

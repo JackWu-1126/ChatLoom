@@ -8,3 +8,9 @@ any admin token accepted|backend/app/auth.py|s/if admin_token and hmac.compare_d
 agent limit off by one|backend/app/assignment.py|s/counts.get(u.id, 0) < cfg.max_open/counts.get(u.id, 0) <= cfg.max_open/
 off-duty agents assigned|backend/app/assignment.py|s/(not cfg.only_on_duty or on_duty(u))/True/
 model changed without migration|backend/app/models.py|s/^    __tablename__ = "bots"$/    __tablename__ = "bots"\n    verify_probe: Mapped[str | None] = mapped_column(String(10), nullable=True)/
+broadcast claim ignores status|backend/app/broadcasts.py|s/update(Broadcast).where(Broadcast.id == bid, Broadcast.status == "scheduled")/update(Broadcast).where(Broadcast.id == bid)/
+broadcast cancel ignores status|backend/app/broadcasts.py|s/update(Broadcast).where(Broadcast.id == broadcast_id, Broadcast.status == "scheduled")/update(Broadcast).where(Broadcast.id == broadcast_id)/
+scheduler loop skips tick|backend/app/journeys.py|s/^            scheduler_tick(SessionLocal)$/            pass/
+migration keeps foreign keys on|backend/migrations/env.py|s/if was_on and not _set_foreign_keys(connection, False):/if False:/
+migration without BEGIN|backend/migrations/env.py|s/connection.exec_driver_sql("BEGIN")/pass/
+scheduler tick runs one batch only|backend/app/journeys.py|s/while run_due_broadcasts(db) == 50:/if run_due_broadcasts(db) == 50:/
