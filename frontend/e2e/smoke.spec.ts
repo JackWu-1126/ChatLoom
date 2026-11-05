@@ -65,11 +65,13 @@ test("broadcast history shows each status, red only for failed, and the right ti
     const cells = row.getByRole("cell");
     await expect(cells.nth(3), `${name} status text`).toHaveText(label);
 
-    // The colors of the status cell and everything inside it, as the browser computed them.
-    const colors = await cells.nth(3).evaluate((td) => [td, ...td.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
-    const normal = await cells.nth(0).evaluate((td) => getComputedStyle(td).color);
-    if (name === "B-failed") expect(colors, "failed is red").toContain(DANGER);
-    else expect(colors, `${name} is not red`).toEqual(colors.map(() => normal));
+    // Computed colors of the whole row (the row, every cell and everything inside) as the browser shows them.
+    const rowColors = await row.evaluate((tr) => [tr, ...tr.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
+    if (name === "B-failed") {
+      const statusColors = await cells.nth(3).evaluate((td) => [td, ...td.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
+      // If the CSS red ever changes, DANGER stops matching and this fails: that is the signal to update it.
+      expect(statusColors, "failed status is red").toContain(DANGER);
+    } else expect(rowColors, `${name} has no red anywhere in its row`).not.toContain(DANGER);
 
     if (iso === null) await expect(cells.nth(4), `${name} time is blank`).toHaveText("");
     else {
