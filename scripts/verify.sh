@@ -46,7 +46,8 @@ frontend_build() {
     fi
     npm ci || return 1
   fi
-  npx tsc -b && npx vite build
+  # 建置完成後，用真實瀏覽器對暫存資料庫的後端跑冒煙測試；瀏覽器沒裝會失敗，不會跳過。
+  npx tsc -b && npx vite build && bash e2e/run.sh
 }
 
 export -f backend_tests migrations_match_models frontend_build
