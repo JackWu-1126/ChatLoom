@@ -8,6 +8,9 @@
 set -u
 cd "$(dirname "$0")/.."
 
+# 外部環境的值不能影響任何一次執行；只有前端破壞項目由下面的迴圈自己設定。
+unset VERIFY_ONLY
+
 MUTATIONS="scripts/mutations.txt"
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -88,6 +91,12 @@ fi
 if ! grep -q '^smoke results ok: ' "$WORK/baseline.log"; then
   tail -n 20 "$WORK/baseline.log"
   echo "FAIL: baseline passed but the smoke tests did not run"
+  exit 1
+fi
+# A full run must end with PASS (a partial run ends with PARTIAL and also exits 0).
+if [ "$(tail -n 1 "$WORK/baseline.log")" != "PASS" ]; then
+  tail -n 20 "$WORK/baseline.log"
+  echo "FAIL: verify.sh does not pass on an unmodified copy (last line is not PASS)"
   exit 1
 fi
 release_nm
