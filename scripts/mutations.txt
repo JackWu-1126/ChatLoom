@@ -61,3 +61,5 @@ smoke: failed result blamed on LINE again|frontend/src/pages/broadcastStatus.ts|
 smoke: send result never red|frontend/src/pages/BroadcastPage.tsx|s#className={statusAlert ? "error" : undefined}#className={statusAlert \&\& false ? "error" : undefined}#  ## expect: [0-9]+\) .*broadcast send result
 smoke: send button not locked while sending|frontend/src/pages/BroadcastPage.tsx|s#disabled={!preview?.total || sending}#disabled={!preview?.total}#  ## expect: [0-9]+\) .*broadcast send result
 smoke: partial row error text red|frontend/src/pages/BroadcastPage.tsx|s#<td className="small muted" style#<td className={b.status === "partial" ? "small error" : "small muted"} style#  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: failed request shows no resend warning|frontend/src/pages/broadcastStatus.ts|s#\\n如果不是輸入有誤，訊息可能已經送出、已有人收到。請先查看下方推播紀錄，不要直接重送。#\\n#  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed request not shown as an error|frontend/src/pages/BroadcastPage.tsx|/^            } catch (err) {$/,/^            } finally {$/s#setStatusAlert(true);#setStatusAlert(false);#  ## expect: [0-9]+\) .*broadcast send result

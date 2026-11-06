@@ -3,7 +3,7 @@ import { api, Broadcast, Condition, Tag } from "../api";
 import { useBot } from "../App";
 import { CHANNEL_LABEL } from "../components";
 import { useLoad } from "../useLoad";
-import { broadcastNeedsAttention, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
+import { broadcastNeedsAttention, broadcastRequestError, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
 
 interface Preview {
   total: number;
@@ -125,7 +125,7 @@ export default function BroadcastPage() {
               setStatusAlert(result.alert);
               reloadHistory();
             } catch (err) {
-              setStatus(err instanceof Error ? err.message : String(err));
+              setStatus(broadcastRequestError(err instanceof Error ? err.message : String(err)));
               setStatusAlert(true);
             } finally {
               setSending(false);

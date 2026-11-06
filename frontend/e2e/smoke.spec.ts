@@ -158,4 +158,26 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   await expect(failed).toContainText("結果不明，可能已送達");
   expect(await colorOf(/推播失敗：0 人確定收到/), "failed result is red").toBe(DANGER);
   await expect(page.getByText("LINE 推播失敗")).toHaveCount(0); // Messenger can be the cause too
+
+  // The request itself fails: the broadcast may or may not have gone out, so the warning must show here as well.
+  await page.unroute("**/api/admin/bots/*/broadcasts");
+  let mode: "500" | "abort" = "500";
+  await page.route("**/api/admin/bots/*/broadcasts", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return mode === "500" ? route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }) : route.abort();
+  });
+  const WARN = "不要直接重送";
+  await send.click();
+  const http500 = page.getByText(/500/).filter({ hasText: WARN });
+  await expect(http500).toBeVisible();
+  await expect(http500).toContainText("可能已經送出");
+  expect(await http500.evaluate((e) => getComputedStyle(e).color), "a failed request is red").toBe(DANGER);
+  await expect(send).toBeEnabled(); // not locked after the request ends
+
+  mode = "abort";
+  await send.click();
+  await expect(page.getByText(/500/)).toHaveCount(0); // the previous message was replaced
+  const aborted = page.getByText(/Failed to fetch|NetworkError|Load failed/i).filter({ hasText: WARN });
+  await expect(aborted).toBeVisible();
+  expect(await aborted.evaluate((e) => getComputedStyle(e).color), "an aborted request is red").toBe(DANGER);
 });
