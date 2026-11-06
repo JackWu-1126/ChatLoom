@@ -47,4 +47,4 @@ channel error: connection failure no longer says the result is unknown|backend/a
 meta client: accepted message count not reported|backend/app/channels/meta.py|s/exc.accepted_count = accepted  #/exc.accepted_count = 0  #/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
 smoke: broadcast error text not shown|frontend/src/pages/BroadcastPage.tsx|s#>{b.error}</td>#></td>#  ## expect: [0-9]+\) .*broadcast history shows each status
 smoke: partial label removed|frontend/src/pages/broadcastStatus.ts|s#^  partial: "部分送達",$##  ## expect: [0-9]+\) .*broadcast history shows each status
-smoke: partial status not red|frontend/src/pages/broadcastStatus.ts|s#return status === "failed" \|\| status === "partial";#return status === "failed";#  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: partial status not red|frontend/src/pages/broadcastStatus.ts|s#return status === "failed" || status === "partial";#return status === "failed";#  ## expect: [0-9]+\) .*broadcast history shows each status
