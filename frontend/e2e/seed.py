@@ -28,6 +28,9 @@ BROADCASTS = [
     ("B-sent-now", "sent", "2026-03-04T05:06:07", None, ""),
     ("B-sent-scheduled", "sent", "2026-03-02T09:10:11", "2026-03-01T01:02:03", ""),
     ("B-failed", "failed", "2026-03-05T06:07:08", None, "boom"),
+    ("B-partial", "partial", "2026-03-06T07:08:09", None, "Messenger/Instagram 1 人未送達：outside window"),
+    # Rows written before the partial status existed: sent, but with a warning in error. The text must still show.
+    ("B-sent-with-error", "sent", "2026-03-07T08:09:10", None, "Messenger/Instagram 2 人未送達：old warning"),
     ("B-scheduled", "scheduled", None, "2027-01-02T03:04:05", ""),
     ("B-sending", "sending", None, None, ""),
     ("B-cancelled", "cancelled", None, "2026-12-01T00:00:00", ""),

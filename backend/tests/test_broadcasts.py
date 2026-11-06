@@ -200,7 +200,7 @@ def test_line_failure_marks_failed_and_other_broadcasts_still_go(client, monkeyp
     assert run(when + timedelta(hours=1)) == 0  # failed is never picked up again
 
 
-def test_meta_partial_failure_is_sent_with_error_not_counted(client, monkeypatch):  # rule c, both paths
+def test_meta_partial_failure_is_partial_with_error_not_counted(client, monkeypatch):  # rule c (now: partial), both paths
     bot = make_bot(client)
     client.patch(f"/api/admin/bots/{bot['id']}", json={"meta_page_token": "PT"}, headers=ADMIN)
     add_contact(bot["id"], "messenger", "M1")
@@ -219,7 +219,7 @@ def test_meta_partial_failure_is_sent_with_error_not_counted(client, monkeypatch
         status = row["status"] if isinstance(row, dict) else row.status
         count = row["sent_count"] if isinstance(row, dict) else row.sent_count
         error = row["error"] if isinstance(row, dict) else row.error
-        assert status == "sent" and count == 1 and "Messenger/Instagram 1 人未送達" in error
+        assert status == "partial" and count == 1 and "Messenger/Instagram 1 人未送達" in error
 
 
 def test_line_failure_immediate_path_is_failed(client, monkeypatch):  # rule c

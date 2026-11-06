@@ -16,7 +16,7 @@ from .audience import select_audience
 from .channels.base import ChannelError
 from .channels.line import LineClient, LineError, to_line_messages
 from .conversation import push, record
-from .models import Bot, Broadcast, utcnow
+from .models import Bot, Broadcast, Contact, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -34,31 +34,66 @@ def deliver_broadcast(db: Session, bot: Bot, bc: Broadcast) -> None:
     outs = bc.message["outs"]
     contacts, _ = select_audience(db, bc.bot_id, bc.conditions)
 
-    line_ids = [c.external_id for c in contacts if c.channel == "line"]
-    try:
-        if line_ids:
-            LineClient(bot.line_access_token).multicast(line_ids, to_line_messages(outs))
-        bc.status = "sent"
-    except LineError as exc:
-        bc.status, bc.error = "failed", str(exc)
-        contacts = [c for c in contacts if c.channel != "line"]
+    # Who each channel accepted: (contact, how many of `outs` it accepted). A person counts as reached when at
+    # least one message was accepted; sent_count is those people. Only accepted messages are recorded.
+    reached: list[tuple[Contact, int]] = []
+    unreached = 0  # people for whom nothing was accepted
+    partial = 0  # reached people who did not get every message
+    notes: list[str] = []
+
+    line_by_id = {c.external_id: c for c in contacts if c.channel == "line"}
+    if line_by_id:
+        try:
+            LineClient(bot.line_access_token).multicast(list(line_by_id), to_line_messages(outs))
+            reached += [(c, len(outs)) for c in line_by_id.values()]
+        except LineError as exc:  # does not stop Messenger/Instagram below
+            partial_ids = set(exc.partial_ids)
+            got = [line_by_id[i] for i in dict.fromkeys(exc.accepted_ids) if i in line_by_id]
+            reached += [(c, min(exc.accepted_count, len(outs)) if c.external_id in partial_ids else len(outs)) for c in got]
+            partial += sum(1 for c in got if c.external_id in partial_ids)
+            unreached += len(line_by_id) - len(got)
+            note = str(exc)
+            if got:
+                note += f"（LINE 已有 {len(got)} 人收到，其餘 {len(line_by_id) - len(got)} 人未送達"
+                note += f"；{partial} 人只收到部分內容）" if partial else "）"
+            notes.append(note)
 
     # Messenger / Instagram have no multicast: send one by one. Meta only allows promotional
     # messages within 24 hours of the customer's last message, so some of these may be refused.
-    failed: list[str] = []
+    # One person failing (even a connection error) never stops the others.
+    missed: list[str] = []
+    partial_msgs: list[str] = []
+    uncertain = 0
     for c in [c for c in contacts if c.channel in ("messenger", "instagram")]:
         try:
             push(bot, c, outs)
+            reached.append((c, len(outs)))
         except ChannelError as exc:
-            failed.append(str(exc))
-            contacts.remove(c)
-    if failed:
-        bc.error = (bc.error + "\n" if bc.error else "") + f"Messenger/Instagram {len(failed)} 人未送達：{failed[0][:200]}"
+            uncertain += exc.uncertain
+            if exc.accepted_count > 0:
+                reached.append((c, min(exc.accepted_count, len(outs))))
+                partial_msgs.append(str(exc))
+            else:
+                missed.append(str(exc))
+    unreached += len(missed)
+    partial += len(partial_msgs)
+    if missed:
+        notes.append(f"Messenger/Instagram {len(missed)} 人未送達：{missed[0][:200]}")
+    if partial_msgs:
+        notes.append(f"Messenger/Instagram {len(partial_msgs)} 人只收到部分內容：{partial_msgs[0][:200]}")
+    if uncertain:
+        notes.append(f"其中 {uncertain} 人連線中斷、結果不明，可能已送達（不計入人數）")
 
-    for c in contacts:
-        for out in outs:
+    reached += [(c, len(outs)) for c in contacts if c.channel not in ("line", "messenger", "instagram")]  # WebChat: the widget polls
+    for c, n in reached:
+        for out in outs[:n]:
             record(db, c, "out", "broadcast", out)
-    bc.sent_count = len(contacts)
+    bc.sent_count = len(reached)
+    if not unreached and not partial:
+        bc.status = "sent"
+    else:
+        bc.status = "partial" if reached else "failed"
+        bc.error = "\n".join(notes)
     bc.sent_at = utcnow()
 
 

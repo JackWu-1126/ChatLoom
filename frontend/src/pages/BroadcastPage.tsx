@@ -3,7 +3,7 @@ import { api, Broadcast, Condition, Tag } from "../api";
 import { useBot } from "../App";
 import { CHANNEL_LABEL } from "../components";
 import { useLoad } from "../useLoad";
-import { broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
+import { broadcastNeedsAttention, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
 
 interface Preview {
   total: number;
@@ -28,6 +28,7 @@ export default function BroadcastPage() {
   const [text, setText] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [status, setStatus] = useState("");
+  const [statusAlert, setStatusAlert] = useState(false);
 
   useEffect(() => {
     api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
@@ -113,12 +114,16 @@ export default function BroadcastPage() {
             e.preventDefault();
             if (!confirm(`確定推播給 ${preview?.total ?? 0} 人？送出後無法收回。`)) return;
             setStatus("推播中…");
+            setStatusAlert(false);
             try {
               const bc = await api<Broadcast>(`/bots/${bot.id}/broadcasts`, "POST", { name, conditions, text, image_url: imageUrl });
-              setStatus(bc.status === "sent" ? `已送出 ${bc.sent_count} 人` : `LINE 推播失敗：${bc.error}`);
+              const result = broadcastResult(bc);
+              setStatus(result.text);
+              setStatusAlert(result.alert);
               reloadHistory();
             } catch (err) {
               setStatus(err instanceof Error ? err.message : String(err));
+              setStatusAlert(true);
             }
           }}
         >
@@ -128,21 +133,22 @@ export default function BroadcastPage() {
           <label className="field"><span>圖片網址（選填）</span><input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></label>
           <p className="muted small">LINE 推播會使用官方帳號的訊息額度；分得越細，用量越少。</p>
           <button className="btn primary" disabled={!preview?.total}>立即推播</button>
-          {status && <p>{status}</p>}
+          {status && <p className={statusAlert ? "error" : undefined} style={{ whiteSpace: "pre-line" }}>{status}</p>}
         </form>
       </div>
       <div className="card">
         <h2>推播紀錄</h2>
         <table>
-          <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th></tr></thead>
+          <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th><th>說明</th></tr></thead>
           <tbody>
             {history?.map((b) => (
               <tr key={b.id}>
                 <td>{b.name}</td>
                 <td className="small">{b.conditions.map(describe).join(" 且 ") || "全部"}</td>
                 <td>{b.sent_count}</td>
-                <td>{b.status === "failed" ? <span className="error" title={b.error}>{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
+                <td>{broadcastNeedsAttention(b.status) ? <span className="error">{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
                 <td className="muted">{broadcastTime(b) && new Date(broadcastTime(b)).toLocaleString()}</td>
+                <td className="small muted" style={{ whiteSpace: "pre-line" }}>{b.error}</td>
               </tr>
             ))}
           </tbody>
