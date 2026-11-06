@@ -13,6 +13,18 @@ else
   IN_MUTATION_COPY=0
 fi
 
+# 只給 check-verify.sh 用：副本裡只跑前端步驟，並且絕不印出 PASS。
+# 需要副本裡有 .mutation-copy（只有 check-verify.sh 會建立，git 不追蹤），所以一般的 verify.sh（含 pre-push）不可能用它跳過檢查。
+PARTIAL=""
+if [ "${VERIFY_ONLY:-}" = frontend ]; then
+  if [ "$IN_MUTATION_COPY" = 1 ] && [ -f .mutation-copy ]; then
+    PARTIAL=frontend
+  else
+    echo "FAIL: VERIFY_ONLY is only allowed inside a check-verify.sh mutation copy"
+    exit 1
+  fi
+fi
+
 PY="$SOURCE_ROOT/backend/.venv/Scripts/python.exe"
 if [ ! -x "$PY" ]; then
   echo "FAIL: backend virtual environment not found at $PY"
@@ -40,7 +52,7 @@ frontend_build() {
   cd frontend || return 1
   if [ ! -d node_modules ]; then
     if [ "$IN_MUTATION_COPY" = 1 ]; then
-      # 每項破壞都重裝太慢。前端檢查要在主專案或 worktree 跑才有效。
+      # check-verify.sh 只在 baseline 和前端破壞項目才會放進 node_modules，其餘項目略過前端以省時間。
       echo "SKIPPED: no node_modules in the mutation copy"
       return 0
     fi
@@ -62,6 +74,9 @@ CHECKS=(
 for check in "${CHECKS[@]}"; do
   name="${check%%|*}"
   command="${check#*|}"
+  if [ -n "$PARTIAL" ] && [ "$name" != "frontend build" ]; then
+    continue
+  fi
   echo "== $name"
   if ! bash -c "$command"; then
     echo "FAIL: $name"
@@ -69,4 +84,8 @@ for check in "${CHECKS[@]}"; do
   fi
 done
 
+if [ -n "$PARTIAL" ]; then
+  echo "PARTIAL: frontend steps only, this is NOT a full verification"
+  exit 0
+fi
 echo "PASS"

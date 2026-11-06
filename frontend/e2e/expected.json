@@ -1,0 +1,9 @@
+{
+  "_comment": "THE list of smoke tests that must run and pass. When you add, rename or remove a test in smoke.spec.ts, edit this list too (exact titles). check-results.mjs fails if the run differs from it in any way: missing, extra, skipped, fixme, failed, flaky or focused.",
+  "tests": [
+    "system key sign-in shows the dashboard",
+    "AI settings leave the loading state and show the form",
+    "campaign name input accepts typing",
+    "broadcast history shows each status, red only for failed, and the right time"
+  ]
+}

@@ -8,6 +8,7 @@ if (!out || !baseURL) throw new Error("Run the smoke tests through e2e/run.sh (i
 export default defineConfig({
   testDir: "./e2e",
   outputDir: `${out}/results`,
+  forbidOnly: true, // a leftover test.only fails the run, locally too (not only in CI)
   workers: 1,
   retries: 0,
   timeout: 30000,

@@ -14,3 +14,19 @@ scheduler loop skips tick|backend/app/journeys.py|s/^            scheduler_tick(
 migration keeps foreign keys on|backend/migrations/env.py|s/if was_on and not _set_foreign_keys(connection, False):/if False:/
 migration without BEGIN|backend/migrations/env.py|s/connection.exec_driver_sql("BEGIN")/pass/
 scheduler tick runs one batch only|backend/app/journeys.py|s/while run_due_broadcasts(db) == 50:/if run_due_broadcasts(db) == 50:/
+# 前端項目（檔案在 frontend/ 底下）：副本有 node_modules，只跑前端步驟（tsc、vite、冒煙測試）。
+# 行尾的「  ## expect: 正規表示式」：log 必須符合才算被預期的檢查抓到；只是失敗但原因不對（例如編譯錯誤）會被判為 WRONG REASON。
+smoke: leftover test.only|frontend/e2e/smoke.spec.ts|s#^test("campaign name input accepts typing"#test.only("campaign name input accepts typing"#  ## expect: focused|forbid-only
+smoke: test.skip|frontend/e2e/smoke.spec.ts|s#^test("AI settings leave#test.skip("AI settings leave#  ## expect: FAIL: smoke results check: .*status skipped
+smoke: test.fixme|frontend/e2e/smoke.spec.ts|s#^test("AI settings leave#test.fixme("AI settings leave#  ## expect: FAIL: smoke results check: .*status skipped
+smoke: test.describe.skip|frontend/e2e/smoke.spec.ts|s#^test("broadcast history#test.describe.skip("g", () => { test("broadcast history#;$a});  ## expect: FAIL: smoke results check: .*status skipped
+smoke: file-level skip|frontend/e2e/smoke.spec.ts|s#^const KEY = #test.skip(true, "off");\nconst KEY = #  ## expect: FAIL: smoke results check: .*status skipped
+smoke: test removed|frontend/e2e/smoke.spec.ts|/^test("campaign name input accepts typing"/,/^});/d  ## expect: FAIL: smoke results check: tests that did not run: .*campaign name input
+smoke: config grep filters tests|frontend/playwright.config.ts|s#^  retries: 0,#  retries: 0,\n  grep: /sign-in/,#  ## expect: FAIL: smoke results check: tests that did not run
+smoke: config testIgnore filters all tests|frontend/playwright.config.ts|s#^  retries: 0,#  retries: 0,\n  testIgnore: /smoke/,#  ## expect: No tests found
+smoke: json report dropped|frontend/e2e/run.sh|s#--reporter=list,json#--reporter=list#  ## expect: FAIL: smoke results check: report missing
+smoke: expected list too short|frontend/e2e/expected.json|/"campaign name input accepts typing",/d  ## expect: FAIL: smoke results check: tests not listed in expected.json
+smoke: sign-in broken|frontend/src/App.tsx|s#setCredential({ kind: "system", token: systemKey });#setCredential({ kind: "system", token: "wrong" });#  ## expect: [0-9]+) .*system key sign-in shows the dashboard
+smoke: AI toggle shown as on|frontend/src/pages/AiPage.tsx|s#checked={form.enabled} onChange#checked={true} onChange#  ## expect: [0-9]+) .*AI settings leave the loading state
+smoke: campaign input remounts on typing|frontend/src/pages/CampaignsPage.tsx|s#<input className="grow" placeholder={`活動名稱#<input key={name} className="grow" placeholder={`活動名稱#  ## expect: [0-9]+) .*campaign name input accepts typing
+smoke: broadcast status text red|frontend/src/pages/BroadcastPage.tsx|s#: broadcastStatusLabel(b.status)}</td>#: <span style={{ color: "red" }}>{broadcastStatusLabel(b.status)}</span>}</td>#  ## expect: [0-9]+) .*broadcast history shows each status

@@ -67,10 +67,14 @@ curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1 || { cat "$OUT/back
 
 export E2E_OUT="$(cygpath -m "$OUT")" E2E_BASE_URL="http://127.0.0.1:$PORT" E2E_ADMIN_TOKEN="$CHATLOOM_ADMIN_TOKEN"
 START=$SECONDS
-if ! timeout 240 npx playwright test; then
+# The reporters and --forbid-only are on the command line, not only in the config, so editing the config cannot drop them.
+# The JSON report is then checked against e2e/expected.json: wrong count, skipped or missing tests all fail.
+REPORT="$E2E_OUT/report.json"
+if ! PLAYWRIGHT_JSON_OUTPUT_NAME="$REPORT" timeout 240 npx playwright test --forbid-only --reporter=list,json; then
   echo "(smoke tests took $((SECONDS - START))s)"
   fail "see failures above"
 fi
+node e2e/check-results.mjs "$REPORT" || fail "the run did not match e2e/expected.json"
 echo "smoke tests passed in $((SECONDS - START))s"
 
 cleanup
