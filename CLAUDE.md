@@ -46,7 +46,7 @@
 - 新功能要附 pytest。
 
 ## 驗證
-改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移，以及建置前端。
+改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 4 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。`check-verify.sh` 的副本沒有 `node_modules` 時會跳過前端。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
 
 新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
 
