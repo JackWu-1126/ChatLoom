@@ -3,6 +3,9 @@ import { expect, signIn, test } from "./fixtures";
 const KEY = process.env.E2E_ADMIN_TOKEN ?? "";
 const BOT = "冒煙測試機器人"; // seeded by e2e/seed.py
 const DANGER = "rgb(180, 51, 46)"; // --danger in styles.css, light theme
+// Normal text colors in the light theme: --text (#1e1f1c) and --muted (#6b6c66) in styles.css. Hard-coded on purpose:
+// reading them from the page would let a restyled card (e.g. color: red) change the baseline too. Update with the palette.
+const NORMAL = ["rgb(30, 31, 28)", "rgb(107, 108, 102)"];
 
 test("system key sign-in shows the dashboard", async ({ page }) => {
   await page.goto("/");
@@ -60,12 +63,6 @@ test("broadcast history shows each status, red only for failed, and the right ti
   await page.getByRole("link", { name: "分眾推播" }).click();
   await expect(page.getByRole("row")).toHaveCount(ROWS.length + 1);
 
-  // The normal colors, read from elements outside the table that are certainly normal: the card heading (body text
-  // color, --text) and a "muted" hint paragraph (--muted). The table rows use the same two (name/count and time).
-  const colorOf = (loc: import("@playwright/test").Locator) => loc.evaluate((e) => getComputedStyle(e).color);
-  const normal = [await colorOf(page.getByRole("heading", { name: "推播紀錄" })), await colorOf(page.getByText("條件會一層層疊加"))];
-  expect(normal, "the reference colors are not red").not.toContain(DANGER);
-
   for (const [name, label, iso] of ROWS) {
     const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
     const cells = row.getByRole("cell");
@@ -80,8 +77,8 @@ test("broadcast history shows each status, red only for failed, and the right ti
     } else {
       // Allow-list: a row that is not failed may only use the two normal text colors, so any other color (red in any
       // notation, white text on a red badge, ...) fails.
-      const odd = [...new Set(rowColors.filter((c) => !normal.includes(c)))];
-      expect(odd, `${name} uses colors other than the normal text colors ${JSON.stringify(normal)}`).toEqual([]);
+      const odd = [...new Set(rowColors.filter((c) => !NORMAL.includes(c)))];
+      expect(odd, `${name} uses colors other than the normal text colors ${JSON.stringify(NORMAL)}`).toEqual([]);
     }
 
     if (iso === null) await expect(cells.nth(4), `${name} time is blank`).toHaveText("");
