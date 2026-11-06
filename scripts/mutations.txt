@@ -32,3 +32,19 @@ smoke: campaign input remounts on typing|frontend/src/pages/CampaignsPage.tsx|s#
 smoke: broadcast time source order swapped|frontend/src/pages/broadcastStatus.ts|s#b.sent_at ?? b.scheduled_at ?? ""#b.scheduled_at ?? b.sent_at ?? ""#  ## expect: [0-9]+\) .*broadcast history shows each status
 smoke: unknown broadcast status shown as failed|frontend/src/pages/broadcastStatus.ts|s#LABELS\[status\] ?? status#LABELS[status] ?? "失敗"#  ## expect: [0-9]+\) .*broadcast history shows each status
 smoke: broadcast status text red|frontend/src/pages/BroadcastPage.tsx|s#: broadcastStatusLabel(b.status)}</td>#: <span style={{ color: "red" }}>{broadcastStatusLabel(b.status)}</span>}</td>#  ## expect: [0-9]+) .*broadcast history shows each status
+# 推播送達狀態（後端項目也可以有 expect：log 必須出現 test_broadcast_status.py 的失敗，不是別的測試或編譯錯誤）。
+broadcast: all failed marked sent|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "partial" if reached else "sent"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: partial delivery marked sent|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "sent" if reached else "failed"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: partial delivery marked failed|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "failed"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: LINE failure drops people already reached|backend/app/broadcasts.py|s/            reached += \[(c, min(exc.accepted_count, len(outs)) if c.external_id in partial_ids else len(outs)) for c in got\]/            pass/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: Meta error stops the other contacts|backend/app/broadcasts.py|s/^            uncertain += exc.uncertain$/            uncertain += exc.uncertain\n            break/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: person with only some messages counted as not reached|backend/app/broadcasts.py|s/            if exc.accepted_count > 0:/            if False:/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+broadcast: refused messages are recorded too|backend/app/broadcasts.py|s/        for out in outs\[:n\]:/        for out in outs:/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+line client: httpx error not converted|backend/app/channels/line.py|s/except httpx.HTTPError as exc:  # timeout/except KeyError as exc:  # timeout/  ## expect: FAILED tests/test_broadcast_status.py
+meta client: httpx error not converted|backend/app/channels/meta.py|s/except httpx.HTTPError as exc:  # timeout/except KeyError as exc:  # timeout/  ## expect: FAILED tests/test_broadcast_status.py
+line client: multicast keeps sending after a failed batch|backend/app/channels/line.py|s/^                    raise$/                    continue/  ## expect: FAILED tests/test_broadcast_status.py
+channel error: connection failure no longer says the result is unknown|backend/app/channels/base.py|s/結果不明，可能已送達/失敗/  ## expect: FAILED tests/test_broadcast_status.py
+meta client: accepted message count not reported|backend/app/channels/meta.py|s/exc.accepted_count = accepted  #/exc.accepted_count = 0  #/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+smoke: broadcast error text not shown|frontend/src/pages/BroadcastPage.tsx|s#>{b.error}</td>#></td>#  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: partial label removed|frontend/src/pages/broadcastStatus.ts|s#^  partial: "部分送達",$##  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: partial status not red|frontend/src/pages/broadcastStatus.ts|s#return status === "failed" \|\| status === "partial";#return status === "failed";#  ## expect: [0-9]+\) .*broadcast history shows each status
