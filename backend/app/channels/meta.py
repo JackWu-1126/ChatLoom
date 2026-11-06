@@ -75,7 +75,18 @@ def to_meta_messages(outs: list[dict[str, Any]], platform: str) -> list[dict[str
 class MetaClient:
     def __init__(self, page_token: str, http: httpx.Client | None = None):
         self.token = page_token
-        self.http = http or httpx.Client(timeout=10)
+        self._http = http
+
+    @property
+    def http(self) -> httpx.Client:
+        """Built on first use, so a failure to build it (e.g. unreadable CA bundle) is handled like any send failure."""
+        if getattr(self, "_http", None) is None:
+            self._http = httpx.Client(timeout=10)
+        return self._http
+
+    @http.setter
+    def http(self, value: httpx.Client) -> None:
+        self._http = value
 
     def _url(self, path: str) -> str:
         return f"{META_GRAPH_BASE}/{META_GRAPH_VERSION}/{path.lstrip('/')}"
@@ -83,7 +94,7 @@ class MetaClient:
     def _post(self, path: str, payload: dict[str, Any]) -> None:
         try:
             resp = self.http.post(self._url(path), params={"access_token": self.token}, json=payload)
-        except httpx.HTTPError as exc:  # timeout, reset...: the request may or may not have arrived
+        except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also OSError, an invalid URL...
             raise MetaError(connection_message("Meta", path, exc), uncertain=True) from exc
         if resp.status_code >= 400:
             raise MetaError(f"Meta {path} {resp.status_code}: {resp.text[:300]}")

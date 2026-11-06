@@ -54,7 +54,7 @@ def deliver_broadcast(db: Session, bot: Bot, bc: Broadcast) -> None:
             unreached += len(line_by_id) - len(got)
             note = str(exc)
             if got:
-                note += f"（LINE 已有 {len(got)} 人收到，其餘 {len(line_by_id) - len(got)} 人未送達"
+                note += f"（LINE 已確認 {len(got)} 人收到，其餘 {len(line_by_id) - len(got)} 人未確認送達：失敗那一批可能已有人收到，之後的批次沒有送"
                 note += f"；{partial} 人只收到部分內容）" if partial else "）"
             notes.append(note)
 
@@ -82,7 +82,7 @@ def deliver_broadcast(db: Session, bot: Bot, bc: Broadcast) -> None:
     if partial_msgs:
         notes.append(f"Messenger/Instagram {len(partial_msgs)} 人只收到部分內容：{partial_msgs[0][:200]}")
     if uncertain:
-        notes.append(f"其中 {uncertain} 人連線中斷、結果不明，可能已送達（不計入人數）")
+        notes.append(f"其中 {uncertain} 人因連線或傳送錯誤，結果不明，可能已送達")
 
     reached += [(c, len(outs)) for c in contacts if c.channel not in ("line", "messenger", "instagram")]  # WebChat: the widget polls
     for c, n in reached:

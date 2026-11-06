@@ -1,3 +1,6 @@
+import httpx
+
+
 class ChannelError(Exception):
     """A channel API (LINE, Meta) refused or failed to deliver a message.
 
@@ -27,5 +30,7 @@ class ChannelError(Exception):
 
 
 def connection_message(service: str, path: str, exc: Exception) -> str:
-    # Only the exception type: httpx messages can contain the request URL, and Meta's carries the access token.
-    return f"{service} {path} 連線失敗（{type(exc).__name__}），結果不明，可能已送達"
+    """Why a request failed without an HTTP answer. Only the exception type is used: the message of an httpx error can
+    contain the request URL (Meta's carries the access token) and a bad-header error can quote the token itself."""
+    kind = "連線失敗" if isinstance(exc, httpx.HTTPError) else "傳送時發生錯誤"
+    return f"{service} {path} {kind}（{type(exc).__name__}），結果不明，可能已送達"

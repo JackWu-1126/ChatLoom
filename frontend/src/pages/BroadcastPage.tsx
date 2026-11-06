@@ -29,6 +29,7 @@ export default function BroadcastPage() {
   const [imageUrl, setImageUrl] = useState("");
   const [status, setStatus] = useState("");
   const [statusAlert, setStatusAlert] = useState(false);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
@@ -112,9 +113,11 @@ export default function BroadcastPage() {
           className="card stack"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (sending) return; // a second press while the first is running would send the same broadcast twice
             if (!confirm(`確定推播給 ${preview?.total ?? 0} 人？送出後無法收回。`)) return;
             setStatus("推播中…");
             setStatusAlert(false);
+            setSending(true);
             try {
               const bc = await api<Broadcast>(`/bots/${bot.id}/broadcasts`, "POST", { name, conditions, text, image_url: imageUrl });
               const result = broadcastResult(bc);
@@ -124,6 +127,8 @@ export default function BroadcastPage() {
             } catch (err) {
               setStatus(err instanceof Error ? err.message : String(err));
               setStatusAlert(true);
+            } finally {
+              setSending(false);
             }
           }}
         >
@@ -132,7 +137,7 @@ export default function BroadcastPage() {
           <label className="field"><span>文字</span><textarea value={text} onChange={(e) => setText(e.target.value)} required /></label>
           <label className="field"><span>圖片網址（選填）</span><input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></label>
           <p className="muted small">LINE 推播會使用官方帳號的訊息額度；分得越細，用量越少。</p>
-          <button className="btn primary" disabled={!preview?.total}>立即推播</button>
+          <button className="btn primary" disabled={!preview?.total || sending}>立即推播</button>
           {status && <p className={statusAlert ? "error" : undefined} style={{ whiteSpace: "pre-line" }}>{status}</p>}
         </form>
       </div>

@@ -78,9 +78,18 @@ test("broadcast history shows each status, red only for failed and partial, the 
     // Computed colors of the whole row (the row, every cell and everything inside) as the browser shows them.
     const rowColors = await row.evaluate((tr) => [tr, ...tr.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
     if (RED_ROWS.includes(name)) {
-      const statusColors = await cells.nth(3).evaluate((td) => [td, ...td.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
+      const colorsOf = (i: number) => cells.nth(i).evaluate((td) => [td, ...td.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
+      const statusColors = await colorsOf(3);
       // If the CSS red ever changes, DANGER stops matching and this fails: that is the signal to update it.
       expect(statusColors, `${name} status is red`).toContain(DANGER);
+      // Allow-list for the red rows: the row may use the normal colors plus DANGER, and DANGER only in the status cell,
+      // so a red error text, a red name or any third color on a failed/partial row fails.
+      const odd = [...new Set(rowColors.filter((c) => !NORMAL.includes(c) && c !== DANGER))];
+      expect(odd, `${name} uses colors other than the normal ones and ${DANGER}`).toEqual([]);
+      for (const i of [0, 1, 2, 4, 5]) {
+        const other = [...new Set((await colorsOf(i)).filter((c) => !NORMAL.includes(c)))];
+        expect(other, `${name} cell ${i} must not be red`).toEqual([]);
+      }
     } else {
       // Allow-list: a row that is not failed or partial may only use the two normal text colors, so any other color (red in any
       // notation, white text on a red badge, ...) fails.
@@ -94,4 +103,59 @@ test("broadcast history shows each status, red only for failed and partial, the 
       await expect(cells.nth(4), `${name} time`).toHaveText(expected);
     }
   }
+});
+
+// The result text after pressing send. The answers are faked at the network level (nothing is really sent), so the
+// three statuses can be shown one after the other; the audience count is faked too, so the button is enabled.
+test("broadcast send result tells sent, partial and failed apart, warns against resending, and locks the button while sending", async ({ page }) => {
+  await signIn(page);
+  const answers = [
+    { status: "sent", sent_count: 3, error: "" },
+    { status: "partial", sent_count: 2, error: "Messenger/Instagram 1 人未送達：outside window" },
+    { status: "failed", sent_count: 0, error: "LINE /v2/bot/message/multicast 連線失敗（ReadTimeout），結果不明，可能已送達" },
+  ];
+  let calls = 0;
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  await page.route("**/audience/preview", (route) => route.fulfill({ json: { total: 3, layers: [3], by_channel: { line: 3 } } }));
+  await page.route("**/api/admin/bots/*/broadcasts", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = answers[calls++];
+    if (calls === 1) await gate; // the first request stays pending until the test lets it go
+    return route.fulfill({
+      json: { id: 900 + calls, name: "n", conditions: [], message: { outs: [] }, created_at: "2026-01-01T00:00:00+00:00", sent_at: null, ...answer },
+    });
+  });
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await page.getByLabel("推播名稱（內部用）").fill("結果測試");
+  await page.getByLabel("文字").fill("哈囉");
+  const send = page.getByRole("button", { name: "立即推播" });
+  const colorOf = (text: string | RegExp) => page.getByText(text).first().evaluate((e) => getComputedStyle(e).color);
+
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect(page.getByText("推播中…")).toBeVisible();
+  await expect(send, "the button is locked while the request runs").toBeDisabled();
+  open();
+  await expect(page.getByText(/已送出 3 人/)).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(NORMAL, "sent result is not red").toContain(await colorOf(/已送出 3 人/));
+
+  await send.click();
+  const partial = page.getByText(/部分送達：2 人已收到/);
+  await expect(partial).toBeVisible();
+  await expect(partial).toContainText("不要直接重送");
+  await expect(partial).toContainText("Messenger/Instagram 1 人未送達：outside window");
+  expect(await colorOf(/部分送達：2 人已收到/), "partial result is red").toBe(DANGER);
+
+  await send.click();
+  const failed = page.getByText(/推播失敗：0 人確定收到/);
+  await expect(failed).toBeVisible();
+  await expect(failed).toContainText("可能已有人收到");
+  await expect(failed).toContainText("不要直接重送");
+  await expect(failed).toContainText("結果不明，可能已送達");
+  expect(await colorOf(/推播失敗：0 人確定收到/), "failed result is red").toBe(DANGER);
+  await expect(page.getByText("LINE 推播失敗")).toHaveCount(0); // Messenger can be the cause too
 });

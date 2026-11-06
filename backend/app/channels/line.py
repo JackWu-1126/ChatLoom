@@ -55,13 +55,24 @@ def _chunks(items: list[Any], size: int) -> list[list[Any]]:
 
 class LineClient:
     def __init__(self, access_token: str, http: httpx.Client | None = None):
-        self.http = http or httpx.Client(timeout=10)
+        self._http = http
         self.headers = {"Authorization": f"Bearer {access_token}"}
+
+    @property
+    def http(self) -> httpx.Client:
+        """Built on first use, so a failure to build it (e.g. unreadable CA bundle) is handled like any send failure."""
+        if getattr(self, "_http", None) is None:
+            self._http = httpx.Client(timeout=10)
+        return self._http
+
+    @http.setter
+    def http(self, value: httpx.Client) -> None:
+        self._http = value
 
     def _post(self, path: str, payload: dict[str, Any]) -> None:
         try:
             resp = self.http.post(f"{LINE_API_BASE}{path}", json=payload, headers=self.headers)
-        except httpx.HTTPError as exc:  # timeout, reset...: the request may or may not have arrived
+        except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also OSError, a token httpx cannot encode...
             raise LineError(connection_message("LINE", path, exc), uncertain=True) from exc
         if resp.status_code >= 400:
             raise LineError(f"LINE {path} {resp.status_code}: {resp.text[:300]}")

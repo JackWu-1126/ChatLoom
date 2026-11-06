@@ -49,6 +49,7 @@ class FakeNet:
 @pytest.fixture
 def net(monkeypatch):
     fake = FakeNet()
+    monkeypatch.setattr(line, "MULTICAST_BATCH", 5)  # 5 instead of 500 per call keeps the multi-batch scenarios small and fast
     line_init, meta_init = line.LineClient.__init__, meta.MetaClient.__init__
     monkeypatch.setattr(line.LineClient, "__init__", lambda self, token, http=None: line_init(self, token, http=fake))
     monkeypatch.setattr(meta.MetaClient, "__init__", lambda self, token, http=None: meta_init(self, token, http=fake))
@@ -98,18 +99,23 @@ def timeout(*a):
     raise httpx.ReadTimeout("slow")
 
 
+def test_the_real_batch_size_is_500():
+    assert line.MULTICAST_BATCH == 500  # the scenarios below shrink it with a fixture
+
+
 # ---- A4 / A5: LINE connection error on the 2nd batch, Messenger still tried ----------------------------------
+# 12 LINE people in batches of 5 (5, 5, 2) stand in for 1200 in batches of 500.
 
 
 @PATHS
 def test_a_line_second_batch_connection_error_messenger_still_sent(client, net, path):
-    bot_id = setup(client, line_n=1200, meta_n=2)
+    bot_id = setup(client, line_n=12, meta_n=2)
     net.line_rule = lambda n, p: timeout() if n == 1 else 200
     status, count, error = send(client, bot_id, path)
-    assert status == "partial" and count == 502
+    assert status == "partial" and count == 7  # first batch (5) + 2 Messenger
     assert len(net.line_calls) == 2  # stops at the first failed batch: the 3rd is never sent
     assert [rid for rid, _ in net.meta_calls] == ["M0", "M1"]  # LINE failing does not stop Messenger
-    assert message_count(bot_id) == 502
+    assert message_count(bot_id) == 7
     assert "可能已送達" in error and "LINE" in error
     assert "slow" not in error  # httpx messages can hold URLs/tokens: only the type is kept
 
@@ -146,12 +152,13 @@ def test_b2_messenger_one_of_three_refused_is_partial(client, net, path):
 
 @PATHS
 def test_b3_line_second_batch_refused_is_partial_500(client, net, path):
-    bot_id = setup(client, line_n=1200)
+    bot_id = setup(client, line_n=12)
     net.line_rule = lambda n, p: 400 if n == 1 else 200
     status, count, error = send(client, bot_id, path)
-    assert (status, count, message_count(bot_id)) == ("partial", 500, 500)
-    assert len(net.line_calls) == 2 and len(net.line_calls[0]) == 500 and len(net.line_calls[1]) == 500
-    assert "700 人未送達" in error and "500 人收到" in error
+    assert (status, count, message_count(bot_id)) == ("partial", 5, 5)
+    assert len(net.line_calls) == 2 and len(net.line_calls[0]) == 5 and len(net.line_calls[1]) == 5
+    # 7 = the refused batch + the batch that was never sent; "未確認送達", not "未送達": after a timeout the failed batch may have arrived
+    assert "已確認 5 人收到" in error and "其餘 7 人未確認送達" in error
     with SessionLocal() as db:  # the people recorded are exactly the first batch
         ids = set(db.scalars(select(Contact.external_id).join(Message, Message.contact_id == Contact.id).where(Message.sender == "broadcast")))
     assert ids == set(net.line_calls[0])
@@ -196,6 +203,16 @@ def test_b7_messenger_connection_error_does_not_stop_others(client, net, path):
     assert (status, count, message_count(bot_id)) == ("partial", 4, 4)
     assert [rid for rid, _ in net.meta_calls] == ["M0", "M1", "M2"]  # M2 still got its message
     assert "Messenger/Instagram 1 人未送達" in error and "可能已送達" in error
+    assert "其中 1 人因連線或傳送錯誤，結果不明，可能已送達" in error  # the summary line, not just the per-person message
+
+
+@PATHS
+def test_b7_error_never_contains_the_access_token(client, net, path):
+    bot_id = setup(client, meta_n=2, token="SECRET-PT")
+    net.meta_rule = lambda rid, m: (_ for _ in ()).throw(httpx.ConnectError("https://graph/me/messages?access_token=SECRET-PT")) if rid == "M0" else 200
+    status, count, error = send(client, bot_id, path)
+    assert (status, count) == ("partial", 1)
+    assert "SECRET-PT" not in error and "ConnectError" in error
 
 
 @PATHS
@@ -224,9 +241,9 @@ def test_empty_audience_stays_sent(client, net, path):  # unchanged by this work
 # ---- the clients: httpx errors become ChannelError ------------------------------------------------------------
 
 
-def broken_http():
+def broken_http(message="t/o"):
     def handler(request):
-        raise httpx.ConnectTimeout("t/o", request=request)
+        raise httpx.ConnectTimeout(message, request=request)
 
     return httpx.Client(transport=httpx.MockTransport(handler))
 
@@ -242,15 +259,16 @@ def test_line_client_turns_httpx_error_into_line_error(call):
 
 
 def test_meta_client_turns_httpx_error_into_meta_error():
-    c = meta.MetaClient("secret-token", http=broken_http())
+    c = meta.MetaClient("secret-token", http=broken_http("https://graph/me/messages?access_token=secret-token"))
     with pytest.raises(meta.MetaError) as e:
         c.send("M1", [{"text": "x"}], reply=False)
     assert isinstance(e.value, ChannelError) and e.value.uncertain and e.value.accepted_count == 0
     assert "連線失敗" in str(e.value) and "可能已送達" in str(e.value)
-    assert "secret-token" not in str(e.value)
+    assert "secret-token" not in str(e.value) and "ConnectTimeout" in str(e.value)  # the type is kept, the (token-bearing) message is not
 
 
-def test_line_multicast_reports_who_was_reached_when_a_later_message_call_fails():
+def test_line_multicast_reports_who_was_reached_when_a_later_message_call_fails(monkeypatch):
+    monkeypatch.setattr(line, "MULTICAST_BATCH", 5)
     calls = []
 
     def handler(request):
@@ -260,8 +278,8 @@ def test_line_multicast_reports_who_was_reached_when_a_later_message_call_fails(
     c = line.LineClient("tok", http=httpx.Client(transport=httpx.MockTransport(handler)))
     msgs = [{"type": "text", "text": str(i)} for i in range(7)]  # two calls per batch (5 + 2)
     with pytest.raises(line.LineError) as e:
-        c.multicast([f"U{i}" for i in range(1000)], msgs)
-    assert len(e.value.accepted_ids) == 500 and len(e.value.partial_ids) == 500 and e.value.accepted_count == 5
+        c.multicast([f"U{i}" for i in range(10)], msgs)
+    assert len(e.value.accepted_ids) == 5 and len(e.value.partial_ids) == 5 and e.value.accepted_count == 5
     assert len(calls) == 2
 
 
@@ -286,6 +304,20 @@ def test_bare_channel_error_still_means_no_progress():
 # ---- other callers of the clients: what an httpx error does now -------------------------------------------------
 
 
+class BrokenNet:
+    """Every request times out; counts the attempts so a test can prove the code under test really tried to send."""
+
+    def __init__(self):
+        self.posts = 0
+
+    def post(self, url, **kw):
+        self.posts += 1
+        raise httpx.ReadTimeout("t/o")
+
+    def get(self, url, **kw):
+        raise httpx.ReadTimeout("t/o")
+
+
 def test_webhook_reply_failure_by_connection_error_still_answers_200(client, monkeypatch):
     """public.py catches LineError around reply(); a timeout used to escape as a 500, now it is logged like a 4xx."""
     import base64
@@ -295,13 +327,15 @@ def test_webhook_reply_failure_by_connection_error_still_answers_200(client, mon
 
     bot = make_bot(client)
     client.patch(f"/api/admin/bots/{bot['id']}", json={"line_channel_secret": "sec", "line_access_token": "tok"}, headers=ADMIN)
-    body = jsonlib.dumps({"events": [{"type": "message", "source": {"userId": "U1"}, "replyToken": "rt", "message": {"type": "text", "text": "hi"}}]}).encode()
+    dead, init = BrokenNet(), line.LineClient.__init__
+    monkeypatch.setattr(line.LineClient, "__init__", lambda self, token, http=None: init(self, token, http=dead))
+    body = jsonlib.dumps({"events": [{"type": "follow", "replyToken": "rt", "source": {"type": "user", "userId": "U1"}}]}).encode()  # the welcome flow answers a follow
     sig = base64.b64encode(hmac.new(b"sec", body, hashlib.sha256).digest()).decode()
-    monkeypatch.setattr(line.LineClient, "__init__", lambda self, token, http=None: setattr(self, "http", broken_http()) or setattr(self, "headers", {}))
     r = client.post(f"/webhook/line/{bot['id']}", content=body, headers={"X-Line-Signature": sig})
     assert r.status_code == 200
-    with SessionLocal() as db:  # the inbound message was stored before the reply was attempted
-        assert db.scalar(select(func.count()).select_from(Message).where(Message.direction == "in")) == 1
+    assert dead.posts == 1  # the reply was really attempted
+    with SessionLocal() as db:  # the event and the bot's answer were stored before the reply was attempted
+        assert db.scalar(select(func.count()).select_from(Message).where(Message.direction == "out", Message.sender == "bot")) >= 1
 
 
 def test_meta_webhook_reply_failure_by_connection_error_still_answers_200(client, monkeypatch):
@@ -311,11 +345,16 @@ def test_meta_webhook_reply_failure_by_connection_error_still_answers_200(client
 
     bot = make_bot(client)
     client.patch(f"/api/admin/bots/{bot['id']}", json={"meta_app_secret": "sec", "meta_page_token": "PT"}, headers=ADMIN)
-    body = jsonlib.dumps({"object": "page", "entry": [{"id": "PAGE", "messaging": [{"sender": {"id": "M1"}, "message": {"text": "hi"}}]}]}).encode()
+    client.post(f"/api/admin/bots/{bot['id']}/triggers", json={"keywords": ["你好"], "match": "contains", "flow_id": bot["welcome_flow_id"]}, headers=ADMIN)
+    dead, init = BrokenNet(), meta.MetaClient.__init__
+    monkeypatch.setattr(meta.MetaClient, "__init__", lambda self, token, http=None: init(self, token, http=dead))
+    body = jsonlib.dumps({"object": "page", "entry": [{"id": "PAGE", "messaging": [{"sender": {"id": "M1"}, "message": {"text": "你好"}}]}]}).encode()
     sig = "sha256=" + hmac.new(b"sec", body, hashlib.sha256).hexdigest()
-    monkeypatch.setattr(meta.MetaClient, "__init__", lambda self, token, http=None: setattr(self, "http", broken_http()) or setattr(self, "token", token))
     r = client.post(f"/webhook/meta/{bot['id']}", content=body, headers={"X-Hub-Signature-256": sig})
     assert r.status_code == 200
+    assert dead.posts >= 1  # the reply was really attempted
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(Message).where(Message.direction == "out", Message.sender == "bot")) >= 1
 
 
 def test_push_connection_error_is_channel_error_so_callers_that_catch_it_cope(client, monkeypatch):
@@ -324,9 +363,68 @@ def test_push_connection_error_is_channel_error_so_callers_that_catch_it_cope(cl
     from app.models import Bot
 
     bot_id = setup(client, line_n=1)
-    monkeypatch.setattr(line.LineClient, "__init__", lambda self, token, http=None: setattr(self, "http", broken_http()) or setattr(self, "headers", {}))
+    dead, init = BrokenNet(), line.LineClient.__init__
+    monkeypatch.setattr(line.LineClient, "__init__", lambda self, token, http=None: init(self, token, http=dead))
     with SessionLocal() as db:
         contact = db.scalar(select(Contact).where(Contact.bot_id == bot_id))
         with pytest.raises(ChannelError):
             deliver(db, db.get(Bot, bot_id), contact, [{"type": "text", "text": "x", "buttons": []}], sender="journey")
         assert db.scalar(select(func.count()).select_from(Message).where(Message.sender == "journey")) == 0
+
+
+# ---- exceptions that are neither httpx errors nor ChannelError ---------------------------------------------------
+# They used to turn an immediate send into a 500 (record lost, but people already reached) or a scheduled one into
+# "failed" with 0 people, and the other channel was never tried. The clients now convert them: only the type is kept.
+
+
+@PATHS
+def test_line_token_httpx_cannot_encode_fails_only_line_and_leaks_nothing(client, path):
+    """A zero-width character in the token makes httpx raise UnicodeEncodeError while building the request: real client, no network."""
+    bot_id = setup(client, line_n=2)
+    token = "tok​en"
+    assert client.patch(f"/api/admin/bots/{bot_id}", json={"line_access_token": token}, headers=ADMIN).status_code == 200
+    status, count, error = send(client, bot_id, path)
+    assert (status, count, message_count(bot_id)) == ("failed", 0, 0)
+    assert "UnicodeEncodeError" in error and "可能已送達" in error
+    assert "tok" not in error and "​" not in error
+
+
+@PATHS
+def test_line_token_encoding_error_does_not_stop_the_other_channels(client, path):
+    bot_id = setup(client, line_n=2, meta_n=0, webchat_n=1)
+    client.patch(f"/api/admin/bots/{bot_id}", json={"line_access_token": "tok​en"}, headers=ADMIN)
+    status, count, error = send(client, bot_id, path)
+    assert (status, count, message_count(bot_id)) == ("partial", 1, 1)  # WebChat still reached
+
+
+@PATHS
+def test_line_non_httpx_exception_still_lets_messenger_go(client, net, path):
+    bot_id = setup(client, line_n=2, meta_n=2)
+    net.line_rule = lambda n, p: (_ for _ in ()).throw(OSError("SECRET-in-message"))
+    status, count, error = send(client, bot_id, path)
+    assert (status, count, message_count(bot_id)) == ("partial", 2, 2)
+    assert len(net.meta_calls) == 2
+    assert "OSError" in error and "SECRET-in-message" not in error
+
+
+@PATHS
+def test_one_messenger_contact_raising_a_non_httpx_exception_does_not_stop_the_rest(client, net, path):
+    bot_id = setup(client, line_n=2, meta_n=3, token="SECRET-PT")
+    net.meta_rule = lambda rid, m: (_ for _ in ()).throw(httpx.InvalidURL("bad https://x?access_token=SECRET-PT")) if rid == "M1" else 200
+    status, count, error = send(client, bot_id, path)
+    assert (status, count, message_count(bot_id)) == ("partial", 4, 4)
+    assert [rid for rid, _ in net.meta_calls] == ["M0", "M1", "M2"]
+    assert "InvalidURL" in error and "SECRET-PT" not in error and "Messenger/Instagram 1 人未送達" in error
+
+
+@PATHS
+def test_building_the_http_client_failing_is_a_send_failure_not_a_crash(client, monkeypatch, path):
+    bot_id = setup(client, line_n=1, meta_n=1)
+
+    def cannot_build(*a, **k):
+        raise OSError("CA bundle at /secret/path unreadable")
+
+    monkeypatch.setattr(httpx, "Client", cannot_build)  # restored after the test; the app's TestClient already exists
+    status, count, error = send(client, bot_id, path)
+    assert (status, count, message_count(bot_id)) == ("failed", 0, 0)
+    assert "OSError" in error and "/secret/path" not in error and "Messenger/Instagram 1 人未送達" in error
