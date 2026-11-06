@@ -58,6 +58,6 @@ journey: connection error recorded as fail instead of retried|backend/app/journe
 smoke: failed result lacks the resend warning|frontend/src/pages/broadcastStatus.ts|s#人確定收到。可能已有人收到，請不要直接重送。#人確定收到。#  ## expect: [0-9]+\) .*broadcast send result
 smoke: partial result lacks the resend warning|frontend/src/pages/broadcastStatus.ts|s#其餘人未送達或結果不明。可能已有人收到，請不要直接重送。#其餘人未送達或結果不明。#  ## expect: [0-9]+\) .*broadcast send result
 smoke: failed result blamed on LINE again|frontend/src/pages/broadcastStatus.ts|s#推播失敗：${b.sent_count}#LINE 推播失敗：${b.sent_count}#  ## expect: [0-9]+\) .*broadcast send result
-smoke: send result never red|frontend/src/pages/BroadcastPage.tsx|s#className={statusAlert ? "error" : undefined}#className={undefined}#  ## expect: [0-9]+\) .*broadcast send result
+smoke: send result never red|frontend/src/pages/BroadcastPage.tsx|s#className={statusAlert ? "error" : undefined}#className={statusAlert \&\& false ? "error" : undefined}#  ## expect: [0-9]+\) .*broadcast send result
 smoke: send button not locked while sending|frontend/src/pages/BroadcastPage.tsx|s#disabled={!preview?.total || sending}#disabled={!preview?.total}#  ## expect: [0-9]+\) .*broadcast send result
 smoke: partial row error text red|frontend/src/pages/BroadcastPage.tsx|s#<td className="small muted" style#<td className={b.status === "partial" ? "small error" : "small muted"} style#  ## expect: [0-9]+\) .*broadcast history shows each status
