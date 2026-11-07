@@ -178,6 +178,8 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
     "可能已經送出、已有人收到",
     "推播紀錄可能稍後才會出現",
     "現在查不到不代表沒送出",
+    "重新整理頁面",
+    "這則警告會消失",
     "不要直接重送",
   ];
   const expectWarning = async (text: string | RegExp, why: string) => {
