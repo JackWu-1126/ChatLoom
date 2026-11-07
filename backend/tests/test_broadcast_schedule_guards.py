@@ -279,3 +279,74 @@ def test_a_positive_interval_does_not_warn(monkeypatch, caplog):
     with caplog.at_level(logging.DEBUG):
         assert journeys.start_scheduler() is not None
     assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+# ---- the limit setting is validated when app.config is imported ------------------------------------------------
+
+VAR = "CHATLOOM_BROADCAST_MAX_LATE_HOURS"
+
+
+def import_config(value=None):
+    """Import app.config in a fresh process (so this process's modules are untouched); returns the CompletedProcess."""
+    env = {k: v for k, v in os.environ.items() if k != VAR}
+    if value is not None:
+        env[VAR] = value
+    return subprocess.run(
+        [sys.executable, "-c", "from app import config; print(repr(config.BROADCAST_MAX_LATE_HOURS))"],
+        cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True, timeout=60,
+    )
+
+
+def test_unset_limit_is_24_hours():
+    out = import_config()
+    assert out.returncode == 0 and out.stdout.strip() == "24.0", out.stdout + out.stderr
+
+
+def test_valid_limits_are_accepted_including_fractions_and_the_maximum():
+    for value, shown in (("0.5", "0.5"), ("1", "1.0"), ("87600", "87600.0")):
+        out = import_config(value)
+        assert out.returncode == 0 and out.stdout.strip() == shown, (value, out.stdout + out.stderr)
+
+
+def test_zero_is_refused_not_treated_as_off():
+    out = import_config("0")
+    assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}='0'" in out.stderr, out.stderr
+
+
+def test_negative_limit_is_refused():
+    out = import_config("-1")
+    assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}='-1'" in out.stderr, out.stderr
+
+
+def test_nan_and_infinity_are_refused_and_name_the_variable():
+    for value in ("nan", "inf", "-inf"):
+        out = import_config(value)
+        assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}={value!r}" in out.stderr, (value, out.stderr)
+
+
+def test_limit_over_the_maximum_is_refused_so_the_claim_cannot_overflow():
+    for value in ("87600.1", "3e7"):
+        out = import_config(value)
+        assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}={value!r}" in out.stderr, (value, out.stderr)
+    # the maximum itself is safe for the claim's arithmetic
+    from datetime import datetime, timezone
+
+    datetime.now(timezone.utc) - timedelta(hours=config.BROADCAST_MAX_LATE_HOURS_MAX)
+
+
+def test_non_number_and_empty_limits_are_refused():
+    for value in ("abc", "", "24h"):
+        out = import_config(value)
+        assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}={value!r}" in out.stderr, (value, out.stderr)
+
+
+def test_limit_error_message_gives_the_value_and_the_valid_range_and_does_not_fall_back():
+    out = import_config("0")
+    assert "87600" in out.stderr and "greater than 0" in out.stderr and "does not disable" in out.stderr, out.stderr
+    assert out.stdout.strip() == ""  # no default was used to carry on
+
+
+def test_readme_documents_the_limit_with_default_range_and_no_zero():
+    readme = Path(__file__).resolve().parents[2].joinpath("README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if line.startswith(f"| `{VAR}`"))
+    assert "`24`" in row and "87600" in row and "大於 0" in row and "不能用 0 關閉" in row, row
