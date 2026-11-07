@@ -241,8 +241,10 @@ def test_audience_emptied_by_a_changed_filter_does_not_call_any_channel(client, 
 def test_readme_says_the_interval_controls_journeys_scheduled_broadcasts_and_interrupted_marking():
     readme = Path(__file__).resolve().parents[2].joinpath("README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if line.startswith("| `CHATLOOM_SCHEDULER_INTERVAL`"))
-    for word in ("旅程", "排程推播", "中斷", "run-due", "警告"):
-        assert word in row, word
+    before, _, after = row.partition("run-due")
+    for word in ("同時控制", "旅程", "排程推播", "中斷", "警告"):  # what the interval controls, before run-due is mentioned
+        assert word in before, word
+    assert "run-due" in row and "只處理旅程" in after
     assert "CHATLOOM_BROADCAST_MAX_LATE_HOURS" in readme
 
 
