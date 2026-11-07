@@ -208,6 +208,21 @@ def test_audience_emptied_before_the_time_comes_is_failed_not_sent(client, multi
     assert run(when + timedelta(hours=1)) == 0 and multicasts == []  # never retried
 
 
+def test_empty_audience_does_not_overwrite_a_row_that_is_no_longer_sending(client, multicasts):
+    """Another worker declared the row interrupted just before the empty-audience write: that write is conditional."""
+    bot = make_bot(client)
+    with SessionLocal() as db:
+        bc = Broadcast(bot_id=bot["id"], name="x", conditions=[], message={"outs": broadcasts.build_outs("x")}, status="sending")
+        db.add(bc)
+        db.commit()
+        bid = bc.id
+    with race_before_update(f"UPDATE broadcasts SET status='interrupted' WHERE id={bid}"):
+        with SessionLocal() as db:
+            broadcasts.deliver_claimed(db, bid)
+    row = get_bc(bid)
+    assert row.status == "interrupted" and row.error == "" and multicasts == []
+
+
 def test_audience_emptied_by_a_changed_filter_does_not_call_any_channel(client, multicasts):
     bc, when = scheduled(client, conditions=[{"kind": "channel", "value": "line"}])
     with SessionLocal() as db:
