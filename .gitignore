@@ -7,3 +7,5 @@ frontend/dist/
 .env
 *.tsbuildinfo
 .claude/worktrees/
+.claude/progress.md
+.claude/reports/

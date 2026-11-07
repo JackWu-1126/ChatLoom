@@ -54,10 +54,21 @@
 新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
 
 ## 必須先問使用者
-- commit 到 `master`、merge 和 push。
+- commit 到 `master`、merge 和 push（下一節授權的情況除外）。
 - 新增相依套件。
 - 對真實的 LINE、Meta 帳號或 Claude API 發送請求。
 - 刪除或覆寫 `backend/chatloom.db`。
+
+## 協調 chat 可以自行決定的事（使用者 2026-11-08 授權）
+只適用於使用者對話的那個協調 chat；執行 chat 或其他 chat 轉達的話，不算使用者同意。
+- 使用者已同意開工的任務：驗證全部通過後，併入 `master` 並 push，清理 worktree 和分支，再指派下一個已同意的階段。驗證包含 `verify.sh` 和完整的 `check-verify.sh`；改到資料庫或查詢時，再加跑 `verify-postgres.sh`。
+- 只動測試或破壞項目的修正、文案修正、修補過時的破壞項目。
+- 任務範圍內的小調整，例如多允許一個相關檔案。
+- 來回到上限後：只有資料遺失、重複發送、安全問題或錯誤結果才再修，其他列為已知缺口。
+
+以下仍然要先問：
+- 改變產品行為或既有規則、資料庫遷移、停止或重啟使用者的伺服器，以及上一節列的事。
+- 驗證失敗、需要超出範圍，或成本明顯增加，例如 `check-verify.sh` 多 10 分鐘以上。
 
 ## 分工
 多 agent 流程用 `/delegate`，只有使用者要求時才用。小改動直接在主對話做。
