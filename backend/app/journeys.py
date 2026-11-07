@@ -331,7 +331,7 @@ _stop = threading.Event()
 
 def scheduler_tick(session_factory) -> None:
     """One scheduler round. Journeys and broadcasts are isolated: an error in one never skips the other."""
-    from .broadcasts import run_due_broadcasts  # function-level import avoids a circular import
+    from .broadcasts import mark_interrupted, run_due_broadcasts  # function-level import avoids a circular import
 
     try:
         with session_factory() as db:
@@ -339,6 +339,11 @@ def scheduler_tick(session_factory) -> None:
                 pass
     except Exception:  # never let one bad run kill the scheduler
         log.exception("journey scheduler tick failed")
+    try:  # a send that stopped making progress (process died) becomes "interrupted"; never retried
+        with session_factory() as db:
+            mark_interrupted(db)
+    except Exception:
+        log.exception("broadcast interrupted-marking failed")
     try:
         with session_factory() as db:
             while run_due_broadcasts(db) == 50:  # every claimed row leaves "scheduled", so this ends

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .. import assignment
 from .. import schemas as s
 from ..audience import select_audience
-from ..broadcasts import build_outs, cancel_broadcast, deliver_broadcast
+from ..broadcasts import build_outs, cancel_broadcast, deliver_claimed
 from ..channels.base import ChannelError
 from ..channels.line import LineClient, LineError, to_line_messages
 from ..auth import Principal, authorize, principal
@@ -397,10 +397,13 @@ def send_broadcast(bot_id: int, body: s.BroadcastIn, db: Session = Depends(get_d
         db.add(bc)
         db.commit()
         return s.broadcast_out(bc)
+    # Committed as "sending" before anything is sent, so the record exists even if the process dies mid-send.
+    bc.status, bc.progress_at = "sending", utcnow()
     db.add(bc)
-    deliver_broadcast(db, bot, bc)
     db.commit()
-    return s.broadcast_out(bc)
+    deliver_claimed(db, bc.id)
+    db.expire_all()  # the delivery wrote status and counts with UPDATE statements; read the row as it is now
+    return s.broadcast_out(db.get(Broadcast, bc.id))
 
 
 @router.post("/broadcasts/{broadcast_id}/cancel")

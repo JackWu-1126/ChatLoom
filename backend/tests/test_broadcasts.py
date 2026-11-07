@@ -151,18 +151,21 @@ def test_claimed_as_sending_and_committed_before_external_call(client, monkeypat
     assert seen == ["sending"]
 
 
-def test_immediate_send_never_passes_through_sending(client, monkeypatch):  # rule b
+def test_immediate_send_is_committed_as_sending_before_the_external_call(client, monkeypatch):  # rule b (new definition)
+    """An immediate send writes its row as "sending" (with progress_at) before anything leaves the process, so a crash
+    mid-send cannot make the record vanish; it ends as sent. (It used to be committed only at the very end.)"""
     bot = make_bot(client)
     add_contact(bot["id"])
     seen = []
 
     def fake(self, ids, msgs):
-        with SessionLocal() as other:
-            seen.append(other.scalar(select(Broadcast.status).where(Broadcast.name == "活動")))
+        with SessionLocal() as other:  # a second connection sees only committed data
+            row = other.execute(select(Broadcast.status, Broadcast.progress_at).where(Broadcast.name == "活動")).one_or_none()
+            seen.append((row.status, row.progress_at is not None) if row else None)
 
     monkeypatch.setattr(line.LineClient, "multicast", fake)
     assert post(client, bot["id"]).json()["status"] == "sent"
-    assert seen == [None]  # the row is not even committed during the external call
+    assert seen == [("sending", True)]
 
 
 def test_stuck_sending_is_never_retried(client, multicasts):
@@ -508,7 +511,7 @@ def test_failure_after_line_succeeded_still_ends_failed(client, monkeypatch):  #
 
 
 def test_prepare_database_on_pre_migration_database(tmp_path):
-    """Tables exist without alembic_version (made by create_all): startup must stamp 0001 and reach 0003."""
+    """Tables exist without alembic_version (made by create_all): startup must stamp 0001 and reach 0004."""
     db_file = tmp_path / "old.db"
     url = f"sqlite:///{db_file.as_posix()}"
     backend = Path(__file__).resolve().parent.parent
@@ -527,7 +530,7 @@ def test_prepare_database_on_pre_migration_database(tmp_path):
     assert "scheduled_at" in {c["name"] for c in insp.get_columns("broadcasts")}
     assert "ix_broadcasts_scheduled_at" in {i["name"] for i in insp.get_indexes("broadcasts")}
     with check.connect() as c:
-        assert c.execute(text("select version_num from alembic_version")).scalar() == "0003"
+        assert c.execute(text("select version_num from alembic_version")).scalar() == "0004"
     check.dispose()
 
 

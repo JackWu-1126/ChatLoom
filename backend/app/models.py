@@ -133,12 +133,16 @@ class Broadcast(Base):
     name: Mapped[str] = mapped_column(String(100))
     conditions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     message: Mapped[dict[str, Any]] = mapped_column(JSON)
-    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | sent | failed
+    # draft | scheduled | sending | sent | partial | failed | interrupted | cancelled (meaning of each: app/broadcasts.py)
+    status: Mapped[str] = mapped_column(String(20), default="draft")
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, index=True)
+    # Last sign of life of a send: written when it starts and after every LINE batch / Messenger person. A "sending"
+    # row whose progress_at is too old is marked "interrupted" by the scheduler.
+    progress_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class AiConfig(Base):

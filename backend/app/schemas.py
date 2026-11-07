@@ -164,6 +164,7 @@ def broadcast_out(b: Broadcast) -> dict[str, Any]:
         "error": b.error,
         "created_at": b.created_at.isoformat(),
         "sent_at": b.sent_at.isoformat() if b.sent_at else None,
+        "progress_at": b.progress_at.isoformat() if b.progress_at else None,
         **({"scheduled_at": b.scheduled_at.astimezone(timezone.utc).isoformat()} if b.scheduled_at else {}),
     }
 
