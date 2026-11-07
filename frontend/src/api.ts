@@ -187,6 +187,7 @@ export interface Broadcast {
   created_at: string;
   sent_at: string | null;
   scheduled_at?: string; // only present on broadcasts created with a schedule
+  progress_at?: string | null; // last sign of life of a send (set when it starts, moves after every batch)
 }
 
 export interface AiConfig {

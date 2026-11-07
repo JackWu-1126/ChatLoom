@@ -45,35 +45,40 @@ test("campaign name input accepts typing", async ({ page }) => {
   await expect(name).toHaveValue("週年慶抽獎");
 });
 
-// name -> [status text, expected time source in the seed: sent_at, scheduled_at, or empty, error text shown in the last column]
-const ROWS: [string, string, string | null, string][] = [
-  ["B-sent-now", "已送出", "2026-03-04T05:06:07Z", ""],
-  ["B-sent-scheduled", "已送出", "2026-03-02T09:10:11Z", ""], // sent_at wins over scheduled_at (2026-03-01T01:02:03Z)
-  ["B-failed", "失敗", "2026-03-05T06:07:08Z", "boom"],
-  ["B-partial", "部分送達", "2026-03-06T07:08:09Z", "Messenger/Instagram 1 人未送達：outside window"],
-  ["B-sent-with-error", "已送出", "2026-03-07T08:09:10Z", "Messenger/Instagram 2 人未送達：old warning"], // old data: sent + error, still visible
-  ["B-scheduled", "已排程", "2027-01-02T03:04:05Z", ""],
-  ["B-sending", "傳送中", null, ""],
-  ["B-cancelled", "已取消", "2026-12-01T00:00:00Z", ""],
-  ["B-draft", "草稿", null, ""],
-  ["B-unknown", "paused-by-someone", null, ""], // an unknown status is shown as it is, never as "failed"
+// name -> [status text, expected time source in the seed: sent_at, progress_at (sending/interrupted), scheduled_at, or empty,
+// error text shown in the last column, people column text]
+const ROWS: [string, string, string | null, string, string][] = [
+  ["B-sent-now", "已送出", "2026-03-04T05:06:07Z", "", "1"],
+  ["B-sent-scheduled", "已送出", "2026-03-02T09:10:11Z", "", "1"], // sent_at wins over scheduled_at (2026-03-01T01:02:03Z)
+  ["B-failed", "失敗", "2026-03-05T06:07:08Z", "boom", "1"],
+  ["B-partial", "部分送達", "2026-03-06T07:08:09Z", "Messenger/Instagram 1 人未送達：outside window", "1"],
+  ["B-sent-with-error", "已送出", "2026-03-07T08:09:10Z", "Messenger/Instagram 2 人未送達：old warning", "1"], // old data: sent + error, still visible
+  ["B-scheduled", "已排程", "2027-01-02T03:04:05Z", "", "1"],
+  ["B-sending", "傳送中", "2026-03-08T09:10:11Z", "", "3（傳送中，會增加）"], // shows its last progress time
+  ["B-interrupted", "中斷，可能部分送達", "2026-03-09T10:11:12Z", "傳送途中中斷：seed note", "至少 5（實際人數不明）"],
+  // progress_at wins over scheduled_at (2026-03-09T00:00:00Z); and 0 is never shown as a bare "0"
+  ["B-interrupted-zero", "中斷，可能部分送達", "2026-03-10T11:12:13Z", "傳送途中中斷：seed note", "至少 0（實際人數不明）"],
+  ["B-cancelled", "已取消", "2026-12-01T00:00:00Z", "", "1"],
+  ["B-draft", "草稿", null, "", "1"],
+  ["B-unknown", "paused-by-someone", null, "", "1"], // an unknown status is shown as it is, never as "failed"
 ];
-// failed and partial both need attention, so their status text is red (the same --danger). Red is NOT a normal color:
-// it is allowed only on these two rows, and the allow-list below still applies to every other row (including the
+// failed, partial and interrupted all need attention, so their status text is red (the same --danger). Red is NOT a normal
+// color: it is allowed only on these rows, and the allow-list below still applies to every other row (including the
 // error text column, which is --muted on every row).
-const RED_ROWS = ["B-failed", "B-partial"];
+const RED_ROWS = ["B-failed", "B-partial", "B-interrupted", "B-interrupted-zero"];
 
-test("broadcast history shows each status, red only for failed and partial, the error text, and the right time", async ({ page }) => {
+test("broadcast history shows each status, red only for failed, partial and interrupted, the error text, the count and the right time", async ({ page }) => {
   await signIn(page);
   await page.goto("/");
   await page.getByRole("link", { name: "分眾推播" }).click();
   await expect(page.getByRole("row")).toHaveCount(ROWS.length + 1);
 
-  for (const [name, label, iso, error] of ROWS) {
+  for (const [name, label, iso, error, count] of ROWS) {
     const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
     const cells = row.getByRole("cell");
     await expect(cells.nth(3), `${name} status text`).toHaveText(label);
     await expect(cells.nth(5), `${name} error text`).toHaveText(error);
+    await expect(cells.nth(2), `${name} people`).toHaveText(count);
 
     // Computed colors of the whole row (the row, every cell and everything inside) as the browser shows them.
     const rowColors = await row.evaluate((tr) => [tr, ...tr.querySelectorAll("*")].map((e) => getComputedStyle(e).color));
@@ -83,7 +88,7 @@ test("broadcast history shows each status, red only for failed and partial, the 
       // If the CSS red ever changes, DANGER stops matching and this fails: that is the signal to update it.
       expect(statusColors, `${name} status is red`).toContain(DANGER);
       // Allow-list for the red rows: the row may use the normal colors plus DANGER, and DANGER only in the status cell,
-      // so a red error text, a red name or any third color on a failed/partial row fails.
+      // so a red error text, a red name or any third color on a failed/partial/interrupted row fails.
       const odd = [...new Set(rowColors.filter((c) => !NORMAL.includes(c) && c !== DANGER))];
       expect(odd, `${name} uses colors other than the normal ones and ${DANGER}`).toEqual([]);
       for (const i of [0, 1, 2, 4, 5]) {
@@ -91,7 +96,7 @@ test("broadcast history shows each status, red only for failed and partial, the 
         expect(other, `${name} cell ${i} must not be red`).toEqual([]);
       }
     } else {
-      // Allow-list: a row that is not failed or partial may only use the two normal text colors, so any other color (red in any
+      // Allow-list: a row that needs no attention may only use the two normal text colors, so any other color (red in any
       // notation, white text on a red badge, ...) fails.
       const odd = [...new Set(rowColors.filter((c) => !NORMAL.includes(c)))];
       expect(odd, `${name} uses colors other than the normal text colors ${JSON.stringify(NORMAL)}`).toEqual([]);
@@ -113,6 +118,7 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
     { status: "sent", sent_count: 3, error: "" },
     { status: "partial", sent_count: 2, error: "Messenger/Instagram 1 人未送達：outside window" },
     { status: "failed", sent_count: 0, error: "LINE /v2/bot/message/multicast 連線失敗（ReadTimeout），結果不明，可能已送達" },
+    { status: "interrupted", sent_count: 0, error: "傳送途中中斷（行程可能被關閉或當機）" },
   ];
   let calls = 0;
   let open: () => void = () => {};
@@ -159,6 +165,15 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   expect(await colorOf(/推播失敗：0 人確定收到/), "failed result is red").toBe(DANGER);
   await expect(page.getByText("LINE 推播失敗")).toHaveCount(0); // Messenger can be the cause too
 
+  // An interrupted send that is still on screen when the answer arrives: 0 must not read as "nobody received it".
+  await send.click();
+  const interrupted = page.getByText(/傳送中斷：至少 0 人確定收到/);
+  await expect(interrupted).toBeVisible();
+  await expect(interrupted).toContainText("實際人數不明");
+  await expect(interrupted).toContainText("可能已有更多人收到");
+  await expect(interrupted).toContainText("不要直接重送");
+  expect(await colorOf(/傳送中斷：至少 0 人確定收到/), "interrupted result is red").toBe(DANGER);
+
   // The request itself fails: the broadcast may or may not have gone out, so the warning must show here as well, and the
   // history is reloaded (the table is not refreshed by the page). "sent-then-abort" really reaches the throwaway backend and
   // creates a broadcast there (the seeded bot has no contacts, so nothing is sent anywhere); the history test above runs first.
@@ -175,9 +190,12 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   });
   const WARNING = [
     "如果不是輸入有誤",
-    "可能已經送出、已有人收到",
-    "推播紀錄可能稍後才會出現",
-    "現在查不到不代表沒送出",
+    "可能已經開始傳送、已有人收到",
+    "紀錄會在傳送前先寫入",
+    "「傳送中」",
+    "「中斷，可能部分送達」",
+    "兩者都不代表沒送出",
+    "查不到紀錄，代表傳送前就失敗，沒有送出",
     "重新整理頁面",
     "這則警告會消失",
     "不要直接重送",

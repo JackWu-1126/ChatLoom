@@ -24,6 +24,7 @@ def at(s: str) -> datetime:
 
 
 # (name, status, sent_at, scheduled_at, error); e2e/smoke.spec.ts expects exactly these.
+# sent_count is 1 and progress_at is empty unless PROGRESS says otherwise.
 BROADCASTS = [
     ("B-sent-now", "sent", "2026-03-04T05:06:07", None, ""),
     ("B-sent-scheduled", "sent", "2026-03-02T09:10:11", "2026-03-01T01:02:03", ""),
@@ -33,10 +34,20 @@ BROADCASTS = [
     ("B-sent-with-error", "sent", "2026-03-07T08:09:10", None, "Messenger/Instagram 2 人未送達：old warning"),
     ("B-scheduled", "scheduled", None, "2027-01-02T03:04:05", ""),
     ("B-sending", "sending", None, None, ""),
+    # An interrupted send: the number is only a lower bound, and 0 must not read as "nobody received it".
+    ("B-interrupted", "interrupted", None, None, "傳送途中中斷：seed note"),
+    ("B-interrupted-zero", "interrupted", None, "2026-03-09T00:00:00", "傳送途中中斷：seed note"),
     ("B-cancelled", "cancelled", None, "2026-12-01T00:00:00", ""),
     ("B-draft", "draft", None, None, ""),
     ("B-unknown", "paused-by-someone", None, None, ""),
 ]
+
+# name -> (sent_count, progress_at)
+PROGRESS = {
+    "B-sending": (3, "2026-03-08T09:10:11"),
+    "B-interrupted": (5, "2026-03-09T10:11:12"),
+    "B-interrupted-zero": (0, "2026-03-10T11:12:13"),
+}
 
 prepare_database()
 with SessionLocal() as db:
@@ -46,11 +57,13 @@ with SessionLocal() as db:
     db.add(User(email="smoke@example.test", name="Smoke", password_hash=auth.hash_password("smoke-password-1"), role="admin"))
     db.flush()
     for name, status, sent, scheduled, error in BROADCASTS:
+        count, progress = PROGRESS.get(name, (1, None))
         db.add(
             Broadcast(
-                bot_id=bot.id, name=name, status=status, error=error, sent_count=1,
+                bot_id=bot.id, name=name, status=status, error=error, sent_count=count,
                 message={"type": "text", "text": "x"},
                 sent_at=at(sent) if sent else None, scheduled_at=at(scheduled) if scheduled else None,
+                progress_at=at(progress) if progress else None,
             )
         )
     db.commit()

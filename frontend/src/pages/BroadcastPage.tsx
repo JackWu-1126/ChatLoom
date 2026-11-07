@@ -3,7 +3,7 @@ import { api, Broadcast, Condition, Tag } from "../api";
 import { useBot } from "../App";
 import { CHANNEL_LABEL } from "../components";
 import { useLoad } from "../useLoad";
-import { broadcastNeedsAttention, broadcastRequestError, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
+import { broadcastCount, broadcastNeedsAttention, broadcastRequestError, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
 
 interface Preview {
   total: number;
@@ -152,7 +152,7 @@ export default function BroadcastPage() {
               <tr key={b.id}>
                 <td>{b.name}</td>
                 <td className="small">{b.conditions.map(describe).join(" 且 ") || "全部"}</td>
-                <td>{b.sent_count}</td>
+                <td>{broadcastCount(b)}</td>
                 <td>{broadcastNeedsAttention(b.status) ? <span className="error">{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
                 <td className="muted">{broadcastTime(b) && new Date(broadcastTime(b)).toLocaleString()}</td>
                 <td className="small muted" style={{ whiteSpace: "pre-line" }}>{b.error}</td>
