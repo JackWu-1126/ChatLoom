@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from .. import assignment
 from .. import schemas as s
 from ..audience import select_audience
-from ..broadcasts import build_outs, cancel_broadcast, deliver_claimed
+from ..broadcasts import NO_AUDIENCE_DETAIL, build_outs, cancel_broadcast, deliver_claimed
 from ..channels.base import ChannelError
 from ..channels.line import LineClient, LineError, to_line_messages
 from ..auth import Principal, authorize, principal
@@ -389,6 +389,10 @@ def list_broadcasts(bot_id: int, db: Session = Depends(get_db)):
 @router.post("/bots/{bot_id}/broadcasts")
 def send_broadcast(bot_id: int, body: s.BroadcastIn, db: Session = Depends(get_db)):
     bot = _bot(db, bot_id)
+    # Nobody to send to: refuse before any record exists or any channel is called (also for a scheduled one: an empty
+    # filter at scheduling time is far more likely a typo than a plan; if it empties later the due-time check handles it).
+    if not select_audience(db, bot_id, body.conditions)[0]:
+        raise HTTPException(422, NO_AUDIENCE_DETAIL)
     bc = Broadcast(
         bot_id=bot_id, name=body.name, conditions=body.conditions, message={"outs": build_outs(body.text, body.image_url)}
     )

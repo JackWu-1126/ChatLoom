@@ -68,7 +68,8 @@ npm run dev        # http://localhost:5173
 | `CHATLOOM_AI_MODEL` | 機器人沒指定模型時用的 Claude 模型 | `claude-sonnet-5-5` |
 | `CHATLOOM_SECRET_KEY` | 活動頁連結的簽章金鑰，**對外公開前一定要改** | `dev-secret-key` |
 | `CHATLOOM_UTC_OFFSET_HOURS` | 每日次數、簽到換日、旅程「指定時刻」的時區 | `8`（台灣） |
-| `CHATLOOM_SCHEDULER_INTERVAL` | 旅程排程器幾秒檢查一次（0＝關閉） | `15` |
+| `CHATLOOM_SCHEDULER_INTERVAL` | 背景排程器幾秒檢查一次。**同時控制**旅程、排程推播和「中斷」標記；設 0 就全部不會自動執行（啟動時會印出警告）。`/api/admin/journeys/run-due` 只處理旅程，不處理排程推播和中斷標記 | `15` |
+| `CHATLOOM_BROADCAST_MAX_LATE_HOURS` | 排程推播的時間過了超過這麼多小時還沒送出（例如服務停機），就不再送出，改標「已錯過」（不會自動重送，也不能取消，需要的話請重新建立）。剛好等於上限仍會送出 | `24` |
 | `CHATLOOM_META_GRAPH_VERSION` | Messenger／Instagram 用的 Graph API 版本（約兩年過期一次） | `v26.0` |
 | `CHATLOOM_ENV` | 設為 `production` 時拒絕使用開發預設金鑰 | `development` |
 | `CHATLOOM_AUTO_MIGRATE` | 啟動時自動執行資料庫遷移（0＝關閉） | `1` |

@@ -330,7 +330,8 @@ _stop = threading.Event()
 
 
 def scheduler_tick(session_factory) -> None:
-    """One scheduler round. Journeys and broadcasts are isolated: an error in one never skips the other."""
+    """One scheduler round: journeys, marking interrupted broadcasts, scheduled broadcasts (all controlled by
+    CHATLOOM_SCHEDULER_INTERVAL). They are isolated: an error in one never skips the others."""
     from .broadcasts import mark_interrupted, run_due_broadcasts  # function-level import avoids a circular import
 
     try:
@@ -354,6 +355,13 @@ def scheduler_tick(session_factory) -> None:
 
 def start_scheduler() -> threading.Thread | None:
     if SCHEDULER_INTERVAL <= 0:
+        log.warning(
+            "CHATLOOM_SCHEDULER_INTERVAL=%s: the background scheduler is OFF. Journeys, scheduled broadcasts and the "
+            "marking of interrupted broadcasts will NOT run automatically (a scheduled broadcast stays scheduled and "
+            "is marked 'missed', not sent, if it is picked up too late). Set it to a positive number of seconds (default 15) "
+            "unless this is a test.",
+            SCHEDULER_INTERVAL,
+        )
         return None
     from .db import SessionLocal
 

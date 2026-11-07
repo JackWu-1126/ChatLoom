@@ -114,6 +114,7 @@ def test_just_past_time_is_422(client):  # rule d: not in the future
 
 def test_far_future_is_allowed(client):  # rule d: no upper bound
     bot = make_bot(client)
+    add_contact(bot["id"])  # an empty audience is refused (test_broadcast_schedule_guards.py)
     assert post(client, bot["id"], scheduled_at="9999-12-31T00:00:00+00:00").status_code == 200
 
 
@@ -296,6 +297,7 @@ def test_failure_to_mark_failed_does_not_stop_others(client, monkeypatch):  # ru
 
 def test_limit_caps_one_call(client, multicasts):
     bot = make_bot(client)
+    add_contact(bot["id"])
     when = future()
     for i in range(3):
         post(client, bot["id"], scheduled_at=iso(when), name=f"b{i}")
@@ -336,6 +338,7 @@ def test_cancel_due_but_unprocessed_still_works(client, multicasts):  # rule i
 
 def test_cancel_other_states_is_409_and_missing_is_404(client, multicasts):
     bot = make_bot(client)
+    add_contact(bot["id"])
     sent = post(client, bot["id"]).json()
     assert client.post(f"/api/admin/broadcasts/{sent['id']}/cancel", headers=ADMIN).status_code == 409
     when = future()
@@ -352,6 +355,8 @@ def test_cancel_permissions(client, multicasts):
     token = setup_admin(client)
     mine = make_bot(client, "mine")
     theirs = make_bot(client, "theirs")
+    add_contact(mine["id"], external_id="U1")
+    add_contact(theirs["id"], external_id="U2")
     agent, agent_tok = add_user(client, token, "a@shop.tw", "agent", [mine["id"]])
     marketer, mk_tok = add_user(client, token, "m@shop.tw", "marketer", [mine["id"]])
     when = iso(future())

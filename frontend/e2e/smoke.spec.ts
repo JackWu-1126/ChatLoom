@@ -58,20 +58,23 @@ const ROWS: [string, string, string | null, string, string][] = [
   ["B-interrupted", "中斷，可能部分送達", "2026-03-09T10:11:12Z", "傳送途中中斷：seed note", "至少 5（實際人數不明）"],
   // progress_at wins over scheduled_at (2026-03-09T00:00:00Z); and 0 is never shown as a bare "0"
   ["B-interrupted-zero", "中斷，可能部分送達", "2026-03-10T11:12:13Z", "傳送途中中斷：seed note", "至少 0（實際人數不明）"],
+  ["B-missed", "已錯過", "2026-03-11T00:00:00Z", "排程時間 2026-03-11 00:00 UTC 已過超過 24 小時（上限），沒有送出。", "1"], // not sent, but red
   ["B-cancelled", "已取消", "2026-12-01T00:00:00Z", "", "1"],
   ["B-draft", "草稿", null, "", "1"],
   ["B-unknown", "paused-by-someone", null, "", "1"], // an unknown status is shown as it is, never as "failed"
 ];
-// failed, partial and interrupted all need attention, so their status text is red (the same --danger). Red is NOT a normal
-// color: it is allowed only on these rows, and the allow-list below still applies to every other row (including the
-// error text column, which is --muted on every row).
-const RED_ROWS = ["B-failed", "B-partial", "B-interrupted", "B-interrupted-zero"];
+// failed, partial, interrupted and missed all need attention, so their status text is red (the same --danger). Red is NOT a
+// normal color: it is allowed only on these rows, and the allow-list below still applies to every other row (including the
+// error text column, which is --muted on every row). missed was not sent, but nothing will ever send it: a person must act.
+const RED_ROWS = ["B-failed", "B-partial", "B-interrupted", "B-interrupted-zero", "B-missed"];
 
-test("broadcast history shows each status, red only for failed, partial and interrupted, the error text, the count and the right time", async ({ page }) => {
+test("broadcast history shows each status, red only for failed, partial, interrupted and missed, the error text, the count and the right time", async ({ page }) => {
   await signIn(page);
   await page.goto("/");
   await page.getByRole("link", { name: "分眾推播" }).click();
   await expect(page.getByRole("row")).toHaveCount(ROWS.length + 1);
+  // The missed status is explained on the screen itself, not only in the per-row error text.
+  await expect(page.getByText("「已錯過」的推播沒有送出，也不會自動補送、不能取消；需要的話請重新建立。")).toBeVisible();
 
   for (const [name, label, iso, error, count] of ROWS) {
     const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
@@ -231,4 +234,53 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   await expectWarning(/500/, "reload also failing");
   await expect(page.getByText(/推播紀錄讀取失敗/)).toBeVisible();
   await expect(created, "the old table stays").toBeVisible();
+});
+
+// An audience of 0: the page says so before sending (the button is locked), and when the preview was stale and the server
+// refuses (422, no record), the answer is a clear "nothing was sent" notice: not "sent", and not the generic request-failure
+// warning that says the broadcast may have gone out. The refusal comes from the real throwaway backend.
+test("broadcast to an audience of 0 shows a clear notice, is neither sent nor a request failure, and leaves no record", async ({ page }) => {
+  await signIn(page);
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByRole("cell", { name: "B-sent-now", exact: true })).toBeVisible(); // the history has loaded
+  const rowsBefore = await page.getByRole("row").count();
+  const send = page.getByRole("button", { name: "立即推播" });
+  const addInstagram = async () => {
+    await page.locator("main select").nth(0).selectOption("channel");
+    await page.locator("main select").nth(1).selectOption("instagram");
+    await page.getByRole("button", { name: "＋ 而且" }).click();
+  };
+
+  // Real preview: nobody is on Instagram, so the hint shows and the button is locked.
+  await addInstagram();
+  const hint = page.getByText("目前的篩選結果是 0 人，沒有人可以推播。請調整左邊的條件。");
+  await expect(hint).toBeVisible();
+  await expect(send).toBeDisabled();
+  expect(await hint.evaluate((e) => getComputedStyle(e).color), "the 0 hint is red").toBe(DANGER);
+
+  // A stale preview says 3, the server knows it is 0.
+  await page.route("**/audience/preview", (route) => route.fulfill({ json: { total: 3, layers: [3], by_channel: { line: 3 } } }));
+  await addInstagram();
+  await expect(hint).toHaveCount(0);
+  await expect(send).toBeEnabled();
+  await page.getByLabel("推播名稱（內部用）").fill("零人測試");
+  await page.getByLabel("文字").fill("哈囉");
+  await send.click();
+
+  const refused = page.getByText(/沒有推播：受眾是 0 人/);
+  await expect(refused).toBeVisible();
+  await expect(refused).toContainText("沒有建立任何推播紀錄");
+  expect(await refused.evaluate((e) => getComputedStyle(e).color), "the refusal is red").toBe(DANGER);
+  await expect(page.locator("form").getByText(/已送出/)).toHaveCount(0); // (the history table has "已送出" rows)
+  await expect(page.locator("form").getByText(/推播失敗/)).toHaveCount(0);
+  await expect(page.locator("form").getByText("如果不是輸入有誤")).toHaveCount(0); // the "may have gone out" warning is wrong here
+  await expect(page.locator("form").getByText("不要直接重送")).toHaveCount(0);
+  await expect(send).toBeEnabled(); // not locked after the answer
+
+  await page.reload();
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByRole("row")).toHaveCount(rowsBefore);
+  await expect(page.getByRole("cell", { name: "零人測試", exact: true })).toHaveCount(0);
 });

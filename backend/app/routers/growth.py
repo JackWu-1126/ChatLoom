@@ -139,7 +139,11 @@ def enroll_audience(journey_id: int, body: EnrollIn, db: Session = Depends(get_d
 
 @admin.post("/journeys/run-due")
 def run_due_now(db: Session = Depends(get_db)):
-    """Process due runs immediately instead of waiting for the next scheduler tick (handy for testing)."""
+    """Process due journey runs immediately instead of waiting for the next scheduler tick (handy for testing).
+
+    Journeys ONLY. Scheduled broadcasts and the "interrupted" marking are not touched here: they run in the background
+    scheduler, whose interval (CHATLOOM_SCHEDULER_INTERVAL seconds, 0 = off) controls journeys, scheduled broadcasts
+    and interrupted-marking together."""
     return {"processed": jr.run_due(db)}
 
 

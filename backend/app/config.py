@@ -27,6 +27,9 @@ UTC_OFFSET_HOURS = int(os.environ.get("CHATLOOM_UTC_OFFSET_HOURS", "8"))
 # Background scheduler for journeys (seconds between ticks). 0 disables it, e.g. in tests.
 SCHEDULER_INTERVAL = int(os.environ.get("CHATLOOM_SCHEDULER_INTERVAL", "15"))
 
+# A scheduled broadcast whose time passed more than this many hours ago is not sent; it becomes "missed" (see broadcasts.py).
+BROADCAST_MAX_LATE_HOURS = float(os.environ.get("CHATLOOM_BROADCAST_MAX_LATE_HOURS", "24"))
+
 # Meta Messenger Platform (Messenger and Instagram Direct). Versions expire about two years after release.
 META_GRAPH_BASE = os.environ.get("CHATLOOM_META_GRAPH_BASE", "https://graph.facebook.com").rstrip("/")
 META_GRAPH_VERSION = os.environ.get("CHATLOOM_META_GRAPH_VERSION", "v26.0")

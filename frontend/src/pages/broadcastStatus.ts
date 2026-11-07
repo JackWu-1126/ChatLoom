@@ -7,6 +7,7 @@ const LABELS: Record<string, string> = {
   sent: "已送出",
   partial: "部分送達",
   interrupted: "中斷，可能部分送達",
+  missed: "已錯過",
   cancelled: "已取消",
   failed: "失敗",
 };
@@ -17,9 +18,27 @@ export function broadcastStatusLabel(status: string): string {
 }
 
 // partial, failed and interrupted all need a person to look at them (and none may be resent blindly), so all are shown as errors.
+// missed was NOT sent (its time passed by more than the limit before the scheduler got to it), so nobody is harmed, but the
+// message the operator planned never went out and nothing will send it later: it needs a decision, so it is red as well.
 export function broadcastNeedsAttention(status: string): boolean {
-  return status === "failed" || status === "partial" || status === "interrupted";
+  return status === "failed" || status === "partial" || status === "interrupted" || status === "missed";
 }
+
+export const MISSED_HINT = "「已錯過」的推播沒有送出，也不會自動補送、不能取消；需要的話請重新建立。";
+
+// The server refuses a broadcast to nobody and writes no record (HTTP 422). api() keeps only the message, so it is recognised by
+// its first words (the same text as NO_AUDIENCE_DETAIL in backend/app/broadcasts.py; a smoke test goes through the real server).
+const NO_AUDIENCE_PREFIX = "受眾是 0 人";
+export function isNoAudienceError(message: string): boolean {
+  return message.startsWith(NO_AUDIENCE_PREFIX);
+}
+
+// Shown instead of the generic request-failure warning: nothing was sent and no record exists, so there is nothing to look up.
+export function broadcastNoAudienceText(message: string): string {
+  return `沒有推播：${message}`;
+}
+
+export const NO_AUDIENCE_HINT = "目前的篩選結果是 0 人，沒有人可以推播。請調整左邊的條件。";
 
 // The people column. While a send runs the number is still growing, and after an interruption it is only the people known
 // to have received it (the batch in flight may have arrived too): never a bare number that reads as "this many, no more".
