@@ -37,12 +37,12 @@ def clock(monkeypatch):
     monkeypatch.setattr(broadcasts, "utcnow", lambda: base + timedelta(seconds=len(calls.append(1) or calls)))
 
 
-def add_row(bot_id, status="sending", progress_ago=None, created_ago=timedelta(hours=1), name="r", sent_count=0):
+def add_row(bot_id, status="sending", progress_ago=None, created_ago=timedelta(hours=1), name="r", sent_count=0, scheduled_at=None):
     with SessionLocal() as db:
         now = utcnow()
         bc = Broadcast(
             bot_id=bot_id, name=name, conditions=[], message={"outs": broadcasts.build_outs("x")}, status=status,
-            sent_count=sent_count, created_at=now - created_ago,
+            sent_count=sent_count, created_at=now - created_ago, scheduled_at=scheduled_at,
             progress_at=None if progress_ago is None else now - progress_ago,
         )
         db.add(bc)
@@ -217,6 +217,29 @@ def test_scheduler_tick_marks_a_dead_send_never_resends_it_and_still_sends_the_n
     journeys.scheduler_tick(SessionLocal)
     journeys.scheduler_tick(SessionLocal)
     assert len(calls) == 1 and get_bc(dead).status == "interrupted"
+
+
+def test_an_interrupted_scheduled_broadcast_is_never_picked_up_again_by_the_scheduler(client, monkeypatch):
+    """A1 for a scheduled send: its scheduled_at is long past, batch 1 of 3 went out, the process died. Whatever the
+    scheduler does afterwards (now moving forward), the row must not be claimed or sent again."""
+    bot = make_bot(client)
+    for i in range(3):
+        with SessionLocal() as db:
+            db.add(Contact(bot_id=bot["id"], channel="line", external_id=f"U{i}"))
+            db.commit()
+    dead = add_row(bot["id"], progress_ago=timedelta(minutes=6), name="dead", sent_count=500,
+                   scheduled_at=utcnow() - timedelta(minutes=30))
+    calls = []
+    monkeypatch.setattr(line.LineClient, "multicast", lambda self, ids, msgs: calls.append(list(ids)))
+
+    journeys.scheduler_tick(SessionLocal)
+    assert get_bc(dead).status == "interrupted"
+    for hours in (1, 24, 24 * 30):
+        assert run(utcnow() + timedelta(hours=hours)) == 0
+        journeys.scheduler_tick(SessionLocal)
+    row = get_bc(dead)
+    assert calls == [] and (row.status, row.sent_count) == ("interrupted", 500)
+    assert row.sent_at is None and row.error == broadcasts.INTERRUPTED_NOTE
 
 
 def test_scheduler_tick_leaves_a_live_send_alone(client):
