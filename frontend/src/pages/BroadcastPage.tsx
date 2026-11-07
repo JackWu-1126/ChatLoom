@@ -20,7 +20,7 @@ function describe(c: Condition): string {
 export default function BroadcastPage() {
   const { bot } = useBot();
   const [tags] = useLoad<Tag[]>(`/bots/${bot.id}/tags`);
-  const [history, reloadHistory] = useLoad<Broadcast[]>(`/bots/${bot.id}/broadcasts`);
+  const [history, reloadHistory, historyError] = useLoad<Broadcast[]>(`/bots/${bot.id}/broadcasts`);
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [draft, setDraft] = useState<Condition>({ kind: "tag", op: "has", tag: "" });
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -127,6 +127,7 @@ export default function BroadcastPage() {
             } catch (err) {
               setStatus(broadcastRequestError(err instanceof Error ? err.message : String(err)));
               setStatusAlert(true);
+              reloadHistory(); // the broadcast may exist anyway; a failing reload keeps the message above and the old table
             } finally {
               setSending(false);
             }
@@ -143,6 +144,7 @@ export default function BroadcastPage() {
       </div>
       <div className="card">
         <h2>推播紀錄</h2>
+        {historyError && <p className="error small">推播紀錄讀取失敗：{historyError}（表格可能不是最新）</p>}
         <table>
           <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th><th>說明</th></tr></thead>
           <tbody>

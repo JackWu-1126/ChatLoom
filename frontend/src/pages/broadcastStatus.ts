@@ -35,9 +35,10 @@ export function broadcastResult(b: Pick<Broadcast, "status" | "sent_count" | "er
 }
 
 // The request itself failed (500, proxy timeout, connection lost, or a rejected input). The server may have sent the
-// broadcast before failing, so the original message is followed by a warning; it is shown for input errors too on purpose.
+// broadcast before failing (and an immediate send is committed only afterwards, so the history may not show it yet), so the
+// original message is followed by a warning; it is shown for input errors too on purpose.
 export function broadcastRequestError(message: string): string {
-  return `${message}\n如果不是輸入有誤，訊息可能已經送出、已有人收到。請先查看下方推播紀錄，不要直接重送。`;
+  return `${message}\n如果不是輸入有誤，訊息可能已經送出、已有人收到。推播紀錄可能稍後才會出現，現在查不到不代表沒送出。請稍後再查看下方推播紀錄，不要直接重送。`;
 }
 
 // When it was sent or, if it has not been sent yet, when it is due.

@@ -159,25 +159,56 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   expect(await colorOf(/推播失敗：0 人確定收到/), "failed result is red").toBe(DANGER);
   await expect(page.getByText("LINE 推播失敗")).toHaveCount(0); // Messenger can be the cause too
 
-  // The request itself fails: the broadcast may or may not have gone out, so the warning must show here as well.
+  // The request itself fails: the broadcast may or may not have gone out, so the warning must show here as well, and the
+  // history is reloaded (the table is not refreshed by the page). "sent-then-abort" really reaches the throwaway backend and
+  // creates a broadcast there (the seeded bot has no contacts, so nothing is sent anywhere); the history test above runs first.
   await page.unroute("**/api/admin/bots/*/broadcasts");
-  let mode: "500" | "abort" = "500";
-  await page.route("**/api/admin/bots/*/broadcasts", (route) => {
-    if (route.request().method() !== "POST") return route.fallback();
-    return mode === "500" ? route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }) : route.abort();
+  let mode: "500" | "abort" | "sent-then-abort" = "500";
+  let listFails = false;
+  await page.route("**/api/admin/bots/*/broadcasts", async (route) => {
+    if (route.request().method() !== "POST") {
+      return listFails ? route.fulfill({ status: 500, contentType: "text/plain", body: "history is down" }) : route.fallback();
+    }
+    if (mode === "500") return route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" });
+    if (mode === "sent-then-abort") await route.fetch(); // the server did the work, the answer never arrives
+    return route.abort();
   });
-  const WARN = "不要直接重送";
+  const WARNING = [
+    "如果不是輸入有誤",
+    "可能已經送出、已有人收到",
+    "推播紀錄可能稍後才會出現",
+    "現在查不到不代表沒送出",
+    "不要直接重送",
+  ];
+  const expectWarning = async (text: string | RegExp, why: string) => {
+    const message = page.getByText(text).filter({ hasText: WARNING[0] });
+    await expect(message, `${why}: message shown`).toBeVisible();
+    for (const part of WARNING) await expect(message, `${why}: contains ${part}`).toContainText(part);
+    expect(await message.evaluate((e) => getComputedStyle(e).color), `${why}: red`).toBe(DANGER);
+  };
+
   await send.click();
-  const http500 = page.getByText(/500/).filter({ hasText: WARN });
-  await expect(http500).toBeVisible();
-  await expect(http500).toContainText("可能已經送出");
-  expect(await http500.evaluate((e) => getComputedStyle(e).color), "a failed request is red").toBe(DANGER);
+  await expectWarning(/500/, "HTTP 500");
   await expect(send).toBeEnabled(); // not locked after the request ends
 
   mode = "abort";
   await send.click();
   await expect(page.getByText(/500/)).toHaveCount(0); // the previous message was replaced
-  const aborted = page.getByText(/Failed to fetch|NetworkError|Load failed/i).filter({ hasText: WARN });
-  await expect(aborted).toBeVisible();
-  expect(await aborted.evaluate((e) => getComputedStyle(e).color), "an aborted request is red").toBe(DANGER);
+  await expectWarning(/Failed to fetch|NetworkError|Load failed/i, "aborted request");
+
+  const created = page.getByRole("cell", { name: "請求中斷測試", exact: true });
+  await expect(created).toHaveCount(0);
+  mode = "sent-then-abort";
+  await page.getByLabel("推播名稱（內部用）").fill("請求中斷測試");
+  await send.click();
+  await expectWarning(/Failed to fetch|NetworkError|Load failed/i, "answer lost after the server sent");
+  await expect(created, "the history was reloaded after the failure (no page refresh)").toBeVisible();
+
+  // The reload itself fails: the error and the warning stay, the old table stays, and the reload error is shown apart.
+  listFails = true;
+  mode = "500";
+  await send.click();
+  await expectWarning(/500/, "reload also failing");
+  await expect(page.getByText(/推播紀錄讀取失敗/)).toBeVisible();
+  await expect(created, "the old table stays").toBeVisible();
 });
