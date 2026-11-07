@@ -181,6 +181,8 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
     try:
         deliver(db, bot, contact, outs, sender="journey")
     except ChannelError as exc:  # the push happens before deliver() writes anything, so nothing to undo
+        if exc.uncertain:  # no HTTP answer (timeout, reset...): keep the behavior from before ChannelError covered it, the run is retried
+            raise
         _event(db, run, node["id"], "fail", reason=str(exc)[:200])
         return
     run.data = {**run.data, "last_send": node["id"]}

@@ -32,3 +32,39 @@ smoke: campaign input remounts on typing|frontend/src/pages/CampaignsPage.tsx|s#
 smoke: broadcast time source order swapped|frontend/src/pages/broadcastStatus.ts|s#b.sent_at ?? b.scheduled_at ?? ""#b.scheduled_at ?? b.sent_at ?? ""#  ## expect: [0-9]+\) .*broadcast history shows each status
 smoke: unknown broadcast status shown as failed|frontend/src/pages/broadcastStatus.ts|s#LABELS\[status\] ?? status#LABELS[status] ?? "失敗"#  ## expect: [0-9]+\) .*broadcast history shows each status
 smoke: broadcast status text red|frontend/src/pages/BroadcastPage.tsx|s#: broadcastStatusLabel(b.status)}</td>#: <span style={{ color: "red" }}>{broadcastStatusLabel(b.status)}</span>}</td>#  ## expect: [0-9]+) .*broadcast history shows each status
+# 推播送達狀態（後端項目也可以有 expect：log 必須出現 test_broadcast_status.py 的失敗，不是別的測試或編譯錯誤）。
+broadcast: all failed marked sent|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "partial" if reached else "sent"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: partial delivery marked sent|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "sent" if reached else "failed"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: partial delivery marked failed|backend/app/broadcasts.py|s/bc.status = "partial" if reached else "failed"/bc.status = "failed"/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: LINE failure drops people already reached|backend/app/broadcasts.py|s/            reached += \[(c, min(exc.accepted_count, len(outs)) if c.external_id in partial_ids else len(outs)) for c in got\]/            pass/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: Meta error stops the other contacts|backend/app/broadcasts.py|s/^            uncertain += exc.uncertain$/            uncertain += exc.uncertain\n            break/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: person with only some messages counted as not reached|backend/app/broadcasts.py|s/            if exc.accepted_count > 0:/            if False:/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+broadcast: refused messages are recorded too|backend/app/broadcasts.py|s/        for out in outs\[:n\]:/        for out in outs:/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+line client: httpx error not converted|backend/app/channels/line.py|s/except Exception as exc:  # httpx.HTTPError/except KeyError as exc:  # httpx.HTTPError/  ## expect: FAILED tests/test_broadcast_status.py
+meta client: httpx error not converted|backend/app/channels/meta.py|s/except Exception as exc:  # httpx.HTTPError/except KeyError as exc:  # httpx.HTTPError/  ## expect: FAILED tests/test_broadcast_status.py
+line client: multicast keeps sending after a failed batch|backend/app/channels/line.py|s/^                    raise$/                    continue/  ## expect: FAILED tests/test_broadcast_status.py
+channel error: connection failure no longer says the result is unknown|backend/app/channels/base.py|s/結果不明，可能已送達/失敗/  ## expect: FAILED tests/test_broadcast_status.py
+meta client: accepted message count not reported|backend/app/channels/meta.py|s/exc.accepted_count = accepted  #/exc.accepted_count = 0  #/  ## expect: FAILED tests/test_broadcast_status.py::test_b6
+smoke: broadcast error text not shown|frontend/src/pages/BroadcastPage.tsx|s#>{b.error}</td>#></td>#  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: partial label removed|frontend/src/pages/broadcastStatus.ts|s#^  partial: "部分送達",$##  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: partial status not red|frontend/src/pages/broadcastStatus.ts|s#return status === "failed" || status === "partial";#return status === "failed";#  ## expect: [0-9]+\) .*broadcast history shows each status
+# 非 httpx 例外、旅程維持舊行為、結果文案、按鈕鎖定。
+line client: non-httpx exceptions not converted|backend/app/channels/line.py|s/except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also/except httpx.HTTPError as exc:  # httpx.HTTPError (timeout, reset...), but also/  ## expect: FAILED tests/test_broadcast_status.py::test_line_token
+meta client: non-httpx exceptions not converted|backend/app/channels/meta.py|s/except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also/except httpx.HTTPError as exc:  # httpx.HTTPError (timeout, reset...), but also/  ## expect: FAILED tests/test_broadcast_status.py::test_(one_messenger|building)
+line client: http client built eagerly outside the send try|backend/app/channels/line.py|s/^        self._http = http$/        self._http = http or httpx.Client(timeout=10)/  ## expect: FAILED tests/test_broadcast_status.py::test_building
+channel error: message carries the exception text (token leak)|backend/app/channels/base.py|s/（{type(exc).__name__}）/（{type(exc).__name__}: {exc}）/  ## expect: FAILED tests/test_broadcast_status.py
+broadcast: unknown-result summary line dropped|backend/app/broadcasts.py|s/^    if uncertain:$/    if False:/  ## expect: FAILED tests/test_broadcast_status.py::test_b7_messenger_connection_error
+journey: connection error recorded as fail instead of retried|backend/app/journeys.py|s/^        if exc.uncertain:/        if False:/  ## expect: FAILED tests/test_journey_channel_errors.py
+smoke: failed result lacks the resend warning|frontend/src/pages/broadcastStatus.ts|s#人確定收到。可能已有人收到，請不要直接重送。#人確定收到。#  ## expect: [0-9]+\) .*broadcast send result
+smoke: partial result lacks the resend warning|frontend/src/pages/broadcastStatus.ts|s#其餘人未送達或結果不明。可能已有人收到，請不要直接重送。#其餘人未送達或結果不明。#  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed result blamed on LINE again|frontend/src/pages/broadcastStatus.ts|s#推播失敗：${b.sent_count}#LINE 推播失敗：${b.sent_count}#  ## expect: [0-9]+\) .*broadcast send result
+smoke: send result never red|frontend/src/pages/BroadcastPage.tsx|s#className={statusAlert ? "error" : undefined}#className={statusAlert \&\& false ? "error" : undefined}#  ## expect: [0-9]+\) .*broadcast send result
+smoke: send button not locked while sending|frontend/src/pages/BroadcastPage.tsx|s#disabled={!preview?.total || sending}#disabled={!preview?.total}#  ## expect: [0-9]+\) .*broadcast send result
+smoke: partial row error text red|frontend/src/pages/BroadcastPage.tsx|s#<td className="small muted" style#<td className={b.status === "partial" ? "small error" : "small muted"} style#  ## expect: [0-9]+\) .*broadcast history shows each status
+smoke: failed request shows no resend warning|frontend/src/pages/broadcastStatus.ts|s#\\n如果不是輸入有誤，訊息可能已經送出、已有人收到。推播紀錄可能稍後才會出現，現在查不到不代表沒送出。請稍後重新整理頁面，再查看下方推播紀錄；重新整理後這則警告會消失，請先記下。請不要直接重送。#\\n#  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed request not shown as an error|frontend/src/pages/BroadcastPage.tsx|/^            } catch (err) {$/,/^            } finally {$/s#setStatusAlert(true);#setStatusAlert(false);#  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed request does not reload the history|frontend/src/pages/BroadcastPage.tsx|/^            } catch (err) {$/,/^            } finally {$/s#reloadHistory();##  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed request warning drops the history-delay sentence|frontend/src/pages/broadcastStatus.ts|s#推播紀錄可能稍後才會出現，現在查不到不代表沒送出。##  ## expect: [0-9]+\) .*broadcast send result
+smoke: history reload overwrites the failure warning|frontend/src/pages/BroadcastPage.tsx|/^            } catch (err) {$/,/^            } finally {$/s#reloadHistory();#reloadHistory().then(() => setStatus("紀錄讀取完成"));#  ## expect: [0-9]+\) .*broadcast send result
+smoke: history reload error not shown|frontend/src/pages/BroadcastPage.tsx|s#{historyError \&\& <p#{false \&\& <p#  ## expect: [0-9]+\) .*broadcast send result
+smoke: failed request says look now instead of reload later|frontend/src/pages/broadcastStatus.ts|s#請稍後重新整理頁面，再查看#請立刻查看#  ## expect: [0-9]+\) .*broadcast send result

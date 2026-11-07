@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from ..config import META_GRAPH_BASE, META_GRAPH_VERSION, SECRET_KEY
-from .base import ChannelError
+from .base import ChannelError, connection_message
 
 MAX_QUICK_REPLIES = 13
 MAX_BUTTONS = 3  # Messenger button template
@@ -75,13 +75,27 @@ def to_meta_messages(outs: list[dict[str, Any]], platform: str) -> list[dict[str
 class MetaClient:
     def __init__(self, page_token: str, http: httpx.Client | None = None):
         self.token = page_token
-        self.http = http or httpx.Client(timeout=10)
+        self._http = http
+
+    @property
+    def http(self) -> httpx.Client:
+        """Built on first use, so a failure to build it (e.g. unreadable CA bundle) is handled like any send failure."""
+        if getattr(self, "_http", None) is None:
+            self._http = httpx.Client(timeout=10)
+        return self._http
+
+    @http.setter
+    def http(self, value: httpx.Client) -> None:
+        self._http = value
 
     def _url(self, path: str) -> str:
         return f"{META_GRAPH_BASE}/{META_GRAPH_VERSION}/{path.lstrip('/')}"
 
     def _post(self, path: str, payload: dict[str, Any]) -> None:
-        resp = self.http.post(self._url(path), params={"access_token": self.token}, json=payload)
+        try:
+            resp = self.http.post(self._url(path), params={"access_token": self.token}, json=payload)
+        except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also OSError, an invalid URL...
+            raise MetaError(connection_message("Meta", path, exc), uncertain=True) from exc
         if resp.status_code >= 400:
             raise MetaError(f"Meta {path} {resp.status_code}: {resp.text[:300]}")
 
@@ -89,12 +103,16 @@ class MetaClient:
         """reply=True inside the 24-hour window after the customer wrote; False for agent, broadcast and journey sends."""
         if not self.token:
             raise MetaError("尚未設定 Meta Page access token")
-        for message in messages:
-            self._post("/me/messages", {
-                "recipient": {"id": recipient_id},
-                "messaging_type": "RESPONSE" if reply else "UPDATE",
-                "message": message,
-            })
+        for accepted, message in enumerate(messages):
+            try:
+                self._post("/me/messages", {
+                    "recipient": {"id": recipient_id},
+                    "messaging_type": "RESPONSE" if reply else "UPDATE",
+                    "message": message,
+                })
+            except MetaError as exc:
+                exc.accepted_count = accepted  # this recipient's messages that went through before the failed one
+                raise
 
     def display_name(self, user_id: str, platform: str) -> str:
         fields = "name,username" if platform == "instagram" else "first_name,last_name"

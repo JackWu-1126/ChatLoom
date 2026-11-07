@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from ..config import LINE_API_BASE
-from .base import ChannelError
+from .base import ChannelError, connection_message
 
 MAX_MESSAGES_PER_CALL = 5
 MAX_QUICK_REPLIES = 13
@@ -55,11 +55,25 @@ def _chunks(items: list[Any], size: int) -> list[list[Any]]:
 
 class LineClient:
     def __init__(self, access_token: str, http: httpx.Client | None = None):
-        self.http = http or httpx.Client(timeout=10)
+        self._http = http
         self.headers = {"Authorization": f"Bearer {access_token}"}
 
+    @property
+    def http(self) -> httpx.Client:
+        """Built on first use, so a failure to build it (e.g. unreadable CA bundle) is handled like any send failure."""
+        if getattr(self, "_http", None) is None:
+            self._http = httpx.Client(timeout=10)
+        return self._http
+
+    @http.setter
+    def http(self, value: httpx.Client) -> None:
+        self._http = value
+
     def _post(self, path: str, payload: dict[str, Any]) -> None:
-        resp = self.http.post(f"{LINE_API_BASE}{path}", json=payload, headers=self.headers)
+        try:
+            resp = self.http.post(f"{LINE_API_BASE}{path}", json=payload, headers=self.headers)
+        except Exception as exc:  # httpx.HTTPError (timeout, reset...), but also OSError, a token httpx cannot encode...
+            raise LineError(connection_message("LINE", path, exc), uncertain=True) from exc
         if resp.status_code >= 400:
             raise LineError(f"LINE {path} {resp.status_code}: {resp.text[:300]}")
 
@@ -75,9 +89,20 @@ class LineClient:
             self._post("/v2/bot/message/push", {"to": to, "messages": chunk})
 
     def multicast(self, user_ids: list[str], messages: list[dict[str, Any]]) -> None:
+        """Stops at the first failed call. The LineError says who was already reached (see ChannelError)."""
+        accepted: list[str] = []
         for ids in _chunks(user_ids, MULTICAST_BATCH):
-            for chunk in _chunks(messages, MAX_MESSAGES_PER_CALL):
-                self._post("/v2/bot/message/multicast", {"to": ids, "messages": chunk})
+            for n, chunk in enumerate(_chunks(messages, MAX_MESSAGES_PER_CALL)):
+                try:
+                    self._post("/v2/bot/message/multicast", {"to": ids, "messages": chunk})
+                except LineError as exc:
+                    if n > 0:  # earlier message calls of this batch went through: these people got part of it
+                        accepted += ids
+                        exc.partial_ids = list(ids)
+                        exc.accepted_count = n * MAX_MESSAGES_PER_CALL
+                    exc.accepted_ids = accepted
+                    raise
+            accepted += ids
 
     def display_name(self, user_id: str) -> str:
         try:

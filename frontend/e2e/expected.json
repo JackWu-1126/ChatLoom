@@ -4,6 +4,7 @@
     "system key sign-in shows the dashboard",
     "AI settings leave the loading state and show the form",
     "campaign name input accepts typing",
-    "broadcast history shows each status, red only for failed, and the right time"
+    "broadcast history shows each status, red only for failed and partial, the error text, and the right time",
+    "broadcast send result tells sent, partial and failed apart, warns against resending, and locks the button while sending"
   ]
 }
