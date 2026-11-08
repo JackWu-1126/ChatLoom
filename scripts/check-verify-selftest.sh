@@ -117,6 +117,7 @@ for msg in "OSError: [WinError 1455]" \
            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" \
            "Error: spawn ENOMEM" \
            "RuntimeError: out of memory" \
+           "KILLED: OUT OF MEMORY (cgroup)" \
            "process exited with code 3221225773" \
            "process exited with code -1073741523" \
            "STATUS_COMMITMENT_LIMIT" \
