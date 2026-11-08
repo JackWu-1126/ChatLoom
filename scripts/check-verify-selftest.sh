@@ -111,11 +111,12 @@ check "does not claim it is an environment problem" "$(! grep -q 'This is an env
 
 echo "3d. resource exhaustion messages that are not fork errors are ENV ERROR too (each one alone)"
 i=0
-for msg in "OSError: [WinError 1455] The paging file is too small for this operation to complete" \
+for msg in "OSError: [WinError 1455]" \
+           "The paging file is too small for this operation to complete" \
            "MemoryError" \
            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory" \
            "Error: spawn ENOMEM" \
-           "RuntimeError: CUDA out of memory" \
+           "RuntimeError: out of memory" \
            "process exited with code 3221225773" \
            "process exited with code -1073741523" \
            "STATUS_COMMITMENT_LIMIT" \
@@ -237,14 +238,14 @@ run "$S" "$ROOT/7h.log" --quick --allow-unmapped --list
 check "with --allow-unmapped m8 is selected and the file is listed as NOT covered" "$(grep -q 'm8 mentions verify.*mentions changed file scripts/verify.sh' "$ROOT/7h.log" && sed -n '/NOT covered/,$p' "$ROOT/7h.log" | grep -q 'scripts/verify.sh'; echo $?)"
 
 echo "7c. frontend test/build config files are refused too"
-S="$ROOT/s7e"; make_stub "$S"
-echo '{}' >"$S/frontend/package.json"; echo '{}' >"$S/frontend/tsconfig.json"
-(cd "$S" && git add -A && git commit -qm cfg) >/dev/null 2>&1
-echo ' ' >>"$S/frontend/package.json"
-run "$S" "$ROOT/7i.log" --quick --list; check "package.json change is refused" "$([ $? = 1 ] && grep -q 'frontend/package.json' "$ROOT/7i.log"; echo $?)"
-(cd "$S" && git checkout -q -- frontend/package.json) >/dev/null 2>&1
-echo ' ' >>"$S/frontend/tsconfig.json"
-run "$S" "$ROOT/7j.log" --quick --list; check "tsconfig change is refused" "$([ $? = 1 ] && grep -q 'frontend/tsconfig.json' "$ROOT/7j.log"; echo $?)"
+n=0
+for cfg in package.json package-lock.json tsconfig.json tsconfig.app.json vite.config.ts playwright.config.ts; do
+  n=$((n + 1)); S="$ROOT/s7e$n"; make_stub "$S"
+  echo '{}' >"$S/frontend/$cfg"
+  (cd "$S" && git add -A && git commit -qm cfg) >/dev/null 2>&1
+  echo ' ' >>"$S/frontend/$cfg"
+  run "$S" "$ROOT/7i$n.log" --quick --list; check "$cfg change is refused" "$([ $? = 1 ] && grep -q "frontend/$cfg" "$ROOT/7i$n.log"; echo $?)"
+done
 
 echo "7d. a renamed file: the old path counts as changed"
 S="$ROOT/s7f"; make_stub "$S"
