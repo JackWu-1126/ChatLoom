@@ -105,7 +105,16 @@ tree_files() { # NUL-separated
   done
 }
 
-UNCOVERED=(); IGNORED=()
+# 會影響偵測的檔案：測試、冒煙測試、驗證腳本、測試／建置設定。快速模式沒有項目能檢查這些改動本身。
+is_risky() {
+  case "$1" in
+    backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|backend/requirements*.txt|.githooks/*) return 0 ;;
+    frontend/tsconfig*|frontend/package.json|frontend/package-lock.json|frontend/vite.config*|frontend/playwright.config*) return 0 ;;
+  esac
+  return 1
+}
+
+UNCOVERED=(); IGNORED=(); RISKY=()
 if [ "$QUICK" = 1 ]; then
   if [ -z "$BASE_REF" ]; then
     git rev-parse --verify -q master >/dev/null || { echo "FAIL: no master branch to compare with; pass --base REF"; exit 1; }
@@ -113,7 +122,7 @@ if [ "$QUICK" = 1 ]; then
   fi
   BASE_SHA="$(git rev-parse --verify -q "$BASE_REF^{commit}")" || { echo "FAIL: unknown base: $BASE_REF"; exit 1; }
   CHANGED=()
-  while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done < <( { git diff --name-only "$BASE_SHA" --; git ls-files -o --exclude-standard; } | LC_ALL=C sort -u )
+  while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done < <( { git diff --no-renames --name-only "$BASE_SHA" --; git ls-files -o --exclude-standard; } | LC_ALL=C sort -u )
   echo "quick mode: base ${BASE_SHA:0:12}, ${#CHANGED[@]} changed file(s)"
 
   for f in "${CHANGED[@]}"; do
@@ -124,18 +133,17 @@ if [ "$QUICK" = 1 ]; then
     done
     # 2. 項目的 expect／sed／名稱提到這個檔案（測試檔用檔名比對）
     key="$f"
-    case "$f" in backend/tests/*|frontend/e2e/*) key="$(basename "$f")" ;; esac
+    case "$f" in backend/tests/*|frontend/e2e/*|scripts/*) key="$(basename "$f")" ;; esac
     for i in "${!NAMES[@]}"; do
       [ "${FILES[$i]}" = "$f" ] && continue
       case "${NAMES[$i]}|${EXPRS[$i]}|${EXPECTS[$i]}" in
         *"$key"*) select_item "$i" "mentions changed file $f"; hit=1 ;;
       esac
     done
+    # 會影響偵測的檔案：不論有沒有項目提到它，都不能讓快速模式默默放行。
+    if is_risky "$f"; then RISKY+=("$f"); UNCOVERED+=("$f"); continue; fi
     [ "$hit" = 1 ] && continue
     case "$f" in
-      backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|.githooks/*)
-        # 測試、冒煙測試、驗證腳本的改動可能削弱偵測，卻不會對應到任何破壞目標。
-        UNCOVERED+=("$f") ;;
       *.md|docs/*|.gitignore)
         IGNORED+=("$f") ;;
       *)
@@ -144,17 +152,10 @@ if [ "$QUICK" = 1 ]; then
     esac
   done
 
-  # 會削弱偵測的改動：快速模式沒有項目能檢查它，要求完整模式（或明說接受）。
-  RISKY=()
-  for f in "${UNCOVERED[@]+"${UNCOVERED[@]}"}"; do
-    case "$f" in
-      backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|.githooks/*) RISKY+=("$f") ;;
-    esac
-  done
   if [ "${#RISKY[@]}" -gt 0 ] && [ "$ALLOW_UNMAPPED" = 0 ]; then
-    echo "QUICK MODE REFUSED: these changed files can weaken detection but no mutation targets or mentions them:"
+    echo "QUICK MODE REFUSED: these changed files can weaken detection (tests, smoke tests, scripts, test or build config); no quick selection can check them:"
     printf '  %s\n' "${RISKY[@]}"
-    echo "Run the full mode (no arguments), or pass --allow-unmapped to accept that they stay unchecked."
+    echo "Run the full mode (no arguments), or pass --allow-unmapped to accept that they stay unchecked (mutations that mention them are still selected)."
     echo "FAIL: quick mode refused"
     exit 1
   fi
@@ -223,21 +224,47 @@ if [ "$RESUME" = 1 ]; then
     exit 1
   fi
   echo "resuming: $(wc -l <"$RESULTS" | tr -d ' ') item(s) already done"
-else
-  : >"$RESULTS"
-  echo "$FP" >"$STATE_DIR/fingerprint"
 fi
 done_status() { # name -> status or empty
   awk -F'\t' -v n="$1" '$1 == n { s = $2 } END { print s }' "$RESULTS"
 }
 
 # ---------------------------------------------------------------- 暫存
-WORK=$(mktemp -d)
+env_error() { # message
+  echo "ENV ERROR: $1"
+  echo "This is an environment problem, not a verdict on any mutation. Completed results are saved; fix the machine and run: bash scripts/check-verify.sh --resume"
+  echo "ENV ERROR"
+  exit 2
+}
+# 判斷不出是 caught 還是環境問題（verify.sh 失敗卻沒印 FAIL）：照實說，不假裝是環境問題。
+env_error_nofail() { # item name
+  echo "ENV ERROR: while running \"$1\": verify.sh 失敗但沒有 FAIL 行：可能是這項其實被抓到（某個檢查失敗時沒印 FAIL），也可能是環境問題。請查看 log 再決定。"
+  echo "Completed results are saved; to retry this item run: bash scripts/check-verify.sh --resume"
+  echo "ENV ERROR"
+  exit 2
+}
+
+# mktemp 失敗時 WORK 會是空字串，之後的 rm -rf 會變成刪到別處；所以在設任何 trap 和刪除之前先確認。
+WORK="$(mktemp -d)" || env_error "mktemp -d failed; nothing was created or deleted"
+if [ -z "$WORK" ] || [ ! -d "$WORK" ]; then
+  env_error "mktemp -d did not give a directory (\"$WORK\"); nothing was created or deleted"
+fi
+: >"$WORK/.check-verify-work" || env_error "cannot write in $WORK; nothing else was touched"
 NM="$WORK/nm"
 TMPROOT="$WORK/tmp"
 mkdir -p "$TMPROOT"
 export TMPDIR="$TMPROOT" # verify.sh 的 SCRATCH 和 e2e/run.sh 的 OUT 都建在這裡，會跟著 $WORK 一起刪掉
 INTERRUPT=0
+
+# 只刪「這次自己建立」的路徑：WORK 必須非空、是目錄、帶有我們寫的標記檔；要刪的路徑必須在 $WORK 底下。
+work_ok() { [ -n "$WORK" ] && [ -d "$WORK" ] && [ -f "$WORK/.check-verify-work" ]; }
+rm_in_work() { # path (must be below $WORK)
+  work_ok || { echo "FAIL: refusing to delete: \"$WORK\" is not a directory made by this run"; return 1; }
+  case "$1" in
+    "$WORK"/?*) rm -rf -- "$1" ;;
+    *) echo "FAIL: refusing to delete \"$1\": not below $WORK"; return 1 ;;
+  esac
+}
 
 # 把 node_modules 從副本換回 $WORK/nm。失敗就中止，絕不在它還在 p 裡面時刪除。
 release_nm() {
@@ -251,15 +278,20 @@ safe_rm_copy() {
     echo "FAIL: node_modules is still inside the copy; refusing to delete"
     exit 1
   fi
-  rm -rf "$WORK/p"
+  rm_in_work "$WORK/p" || exit 1
 }
 cleanup() {
-  release_nm
+  work_ok || return 0
   if [ -e "$WORK/p/frontend/node_modules" ]; then
-    echo "WARNING: node_modules still inside $WORK/p; leaving $WORK in place"
-    return
+    if ! mv "$WORK/p/frontend/node_modules" "$NM" 2>/dev/null; then
+      echo "WARNING: could not move node_modules out of the copy, so $WORK was NOT deleted (deleting it could reach the node_modules inside). Check it and delete it by hand: $WORK"
+      return 0
+    fi
   fi
-  rm -rf "$WORK"
+  rm -rf -- "$WORK"
+  if [ -e "$WORK" ]; then
+    echo "WARNING: $WORK could not be fully removed (a file may be in use); delete it by hand: $WORK"
+  fi
   if [ "$INTERRUPT" = 1 ]; then
     echo "INTERRUPTED: stopped before finishing; completed results are saved, continue with: bash scripts/check-verify.sh --resume"
   fi
@@ -267,21 +299,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'INTERRUPT=1; exit 130' INT TERM
 
-env_error() { # message
-  echo "ENV ERROR: $1"
-  echo "This is an environment problem, not a verdict on any mutation. Completed results are saved; fix the machine and run: bash scripts/check-verify.sh --resume"
-  echo "ENV ERROR"
-  exit 2
-}
-
 # 判斷這次失敗是不是環境造成的。有就印原因。
-ENV_PATTERN='fork: (retry|Resource|Cannot|Invalid)|Resource temporarily unavailable|Cannot allocate memory|No space left on device|0xC000012D|0xc0000142|STATUS_DLL_INIT_FAILED|ENOSPC|EMFILE|Too many open files|couldn.t create (signal|pipe|child)|child_info_fork|Win32 error (8|1455)'
+ENV_PATTERN='WinError 1455|paging file|分頁檔|MemoryError|JavaScript heap out of memory|ENOMEM|out of memory|STATUS_COMMITMENT_LIMIT|3221225773|-1073741523|fork: (retry|Resource|Cannot|Invalid)|Resource temporarily unavailable|Cannot allocate memory|No space left on device|0xC000012D|0xc0000142|STATUS_DLL_INIT_FAILED|ENOSPC|EMFILE|Too many open files|couldn.t create (signal|pipe|child)|child_info_fork|Win32 error (8|1455)'
 env_reason() { # status logfile
   local status="$1" log="$2" hit
   if [ "$status" -ge 128 ]; then echo "verify.sh was killed (exit status $status)"; return 0; fi
-  hit="$(grep -Eao -m1 -- "$ENV_PATTERN" "$log" 2>/dev/null | head -n 1)"
+  hit="$(grep -Eaoi -m1 -- "$ENV_PATTERN" "$log" 2>/dev/null | head -n 1)"
   if [ -n "$hit" ]; then echo "log contains \"$hit\""; return 0; fi
-  if ! grep -aq '^FAIL' "$log"; then echo "verify.sh failed without printing any FAIL line"; return 0; fi
+  if ! grep -aq '^FAIL' "$log"; then echo NOFAIL; return 0; fi
   return 1
 }
 
@@ -323,7 +348,7 @@ with_nm() {
   mv "$NM" "$WORK/p/frontend/node_modules" || env_error "cannot move node_modules into the copy"
 }
 
-clear_tmp() { rm -rf "$TMPROOT" && mkdir -p "$TMPROOT"; }
+clear_tmp() { rm_in_work "$TMPROOT" && mkdir -p "$TMPROOT"; }
 
 # ---------------------------------------------------------------- 起跑前檢查
 SRC_NM="$VERIFY_SOURCE_ROOT/frontend/node_modules"
@@ -340,6 +365,15 @@ if [ -n "$free_kb" ] && [ "$free_kb" -lt 2097152 ]; then
   env_error "less than 2 GB free on the disk holding $WORK ($((free_kb / 1024)) MB)"
 fi
 
+# 起跑前檢查都過了才動狀態檔（不帶 --resume 會覆蓋上一次的進度）。
+if [ "$RESUME" = 0 ]; then
+  if [ -s "$RESULTS" ] || [ -f "$STATE_DIR/fingerprint" ]; then
+    echo "note: discarding the unfinished saved run ($(wc -l <"$RESULTS" 2>/dev/null | tr -d ' ') item(s)); use --resume next time to continue it"
+  fi
+  : >"$RESULTS"
+  echo "$FP" >"$STATE_DIR/fingerprint"
+fi
+
 print_selection
 START=$SECONDS
 cp -r "$SRC_NM" "$NM" || env_error "cannot copy node_modules (disk full or out of resources?)"
@@ -350,10 +384,12 @@ fresh_copy || env_error "cannot build the copy"
 echo "copy built in $((SECONDS - START))s"
 with_nm
 START=$SECONDS
-if ! (cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/baseline.log" 2>&1; then
+(cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/baseline.log" 2>&1
+bstatus=$?
+if [ "$bstatus" -ne 0 ]; then
   tail -n 20 "$WORK/baseline.log"
-  # 沒改過的副本都過不了：先看是不是環境問題。
-  if reason="$(env_reason 1 "$WORK/baseline.log")" && [ "$reason" != "verify.sh failed without printing any FAIL line" ]; then
+  # 沒改過的副本都過不了：先看是不是環境問題（保留 verify.sh 的真實結束碼）。
+  if reason="$(env_reason "$bstatus" "$WORK/baseline.log")" && [ "$reason" != NOFAIL ]; then
     env_error "baseline failed: $reason"
   fi
   echo "FAIL: verify.sh does not pass on an unmodified copy"
@@ -427,6 +463,7 @@ for i in "${ORDER[@]}"; do
   release_nm
   if [ "$status" -ne 0 ] && reason="$(env_reason "$status" "$WORK/run.log")"; then
     tail -n 8 "$WORK/run.log" | sed 's/^/    /'
+    if [ "$reason" = NOFAIL ]; then env_error_nofail "$name"; fi
     env_error "while running \"$name\": $reason"
   fi
   if [ "$status" -eq 0 ]; then
