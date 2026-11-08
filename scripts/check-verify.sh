@@ -1,10 +1,29 @@
 #!/usr/bin/env bash
 # 在暫存副本裡逐項破壞程式碼，確認 verify.sh 抓得到。不會動到工作目錄。
 #
+# 用法：
+#   bash scripts/check-verify.sh                  完整模式（預設）：跑 mutations.txt 的每一項，全部抓到才印 PASS。
+#   bash scripts/check-verify.sh --quick          快速模式：只跑「破壞目標在改動檔案裡」的項目，加上 #spot 抽查項目。
+#         --base REF                              快速模式的比較基底（預設 master 與 HEAD 的 merge-base）。
+#         --allow-unmapped                        快速模式遇到對不到任何項目的測試／e2e／scripts 改動時，不要拒絕，改成列為「未覆蓋」。
+#         --list                                  只列出會跑哪些項目和原因，不執行（只用於快速模式）。
+#   bash scripts/check-verify.sh --resume         接著上次被中斷（或 ENV ERROR）的那一次跑；commit、mutations.txt、工作目錄、參數都必須和上次相同。
+#
+# 最後一行：
+#   PASS      完整模式，全部項目都被抓到。
+#   PARTIAL   快速模式（只跑了部分項目），絕不印 PASS；內容會列出挑了哪些、為什麼。
+#   FAIL      有項目沒被抓到（MISSED／NOT APPLIED／WRONG REASON），或 baseline 不過。
+#   ENV ERROR 環境問題（fork 失敗、0xC000012D、磁碟不足、行程被砍…）：不算 caught 也不算 MISSED，已完成的結果存著，用 --resume 接續。
+#   INTERRUPTED 被 Ctrl+C／終止訊號中斷，同樣可以 --resume。
+#
+# 暫存：這次的所有暫存（副本、node_modules、verify.sh／e2e 的 mktemp）都在同一個 $WORK 底下（TMPDIR 指到 $WORK/tmp），
+#   結束（成功、失敗、Ctrl+C）時整個刪掉。只刪這次自己建立的路徑，不用萬用字元。
 # 前端：副本裡有一份「真的複製」的 node_modules（只複製一次，不用 junction／symlink，所以任何 rm -rf 都碰不到主專案）。
-# 它平常放在 $WORK/nm；只有 baseline 和前端破壞項目（檔案在 frontend/ 底下）才用 mv 換進 $WORK/p/frontend/node_modules，
-# 跑完（或中斷）馬上換回來，所以 rm -rf "$WORK/p" 時裡面永遠沒有 node_modules。
-# 前端破壞項目以 VERIFY_ONLY=frontend 只跑前端步驟（verify.sh 在這個模式絕不印 PASS）。
+#   它平常放在 $WORK/nm；只有 baseline 和前端破壞項目（檔案在 frontend/ 底下）才用 mv 換進 $WORK/p/frontend/node_modules，
+#   跑完（或中斷）馬上換回來，所以 rm -rf "$WORK/p" 時裡面永遠沒有 node_modules。
+#   前端破壞項目以 VERIFY_ONLY=frontend 只跑前端步驟（verify.sh 在這個模式絕不印 PASS）。
+# 項目之間：副本只建一次。每項跑完把被改的那個檔案從工作目錄還原，刪掉不在追蹤清單裡的產物（__pycache__、dist、資料庫…），
+#   再用清單和 sha1 比對整個副本；對不上就整份重建（"reset fallback"）。所以前一項的任何殘留都不會影響下一項。
 set -u
 cd "$(dirname "$0")/.."
 
@@ -12,6 +31,28 @@ cd "$(dirname "$0")/.."
 unset VERIFY_ONLY
 
 MUTATIONS="scripts/mutations.txt"
+
+QUICK=0
+RESUME=0
+LIST=0
+ALLOW_UNMAPPED=0
+BASE_REF=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --quick) QUICK=1 ;;
+    --resume) RESUME=1 ;;
+    --list) LIST=1 ;;
+    --allow-unmapped) ALLOW_UNMAPPED=1 ;;
+    --base) shift; BASE_REF="${1:-}"; [ -n "$BASE_REF" ] || { echo "FAIL: --base needs a ref"; exit 1; } ;;
+    -h|--help) sed -n 2,28p "$0"; exit 0 ;;
+    *) echo "FAIL: unknown argument: $1 (see --help)"; exit 1 ;;
+  esac
+  shift
+done
+if [ "$QUICK" = 0 ] && { [ "$LIST" = 1 ] || [ "$ALLOW_UNMAPPED" = 1 ] || [ -n "$BASE_REF" ]; }; then
+  echo "FAIL: --list, --allow-unmapped and --base only apply to --quick"
+  exit 1
+fi
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "FAIL: not a git repository"
@@ -22,8 +63,181 @@ fi
 VERIFY_SOURCE_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 export VERIFY_SOURCE_ROOT
 
+# ---------------------------------------------------------------- 讀 mutations.txt
+NAMES=(); FILES=(); EXPRS=(); EXPECTS=(); SPOTS=()
+while IFS='|' read -r name file expr <&3; do
+  case "$name" in
+    "#spot: "*) SPOTS+=("${name#\#spot: }"); continue ;;
+    ''|\#*) continue ;;
+  esac
+  # Optional trailing "  ## expect: <regex>": the mutation counts as caught only if the log matches the regex,
+  # so a frontend mutation cannot be "caught" by an unrelated error such as a compile error.
+  expect=""
+  case "$expr" in
+    *"  ## expect: "*) expect="${expr##*  ## expect: }"; expr="${expr%%  ## expect: *}" ;;
+  esac
+  NAMES+=("$name"); FILES+=("$file"); EXPRS+=("$expr"); EXPECTS+=("$expect")
+done 3<"$MUTATIONS"
+TOTAL=${#NAMES[@]}
+if [ "$TOTAL" -eq 0 ]; then
+  echo "FAIL: no mutations listed in $MUTATIONS"
+  exit 1
+fi
+
+# ---------------------------------------------------------------- 快速模式的挑選
+SELECTED=()   # 要跑的項目索引
+REASONS=()    # 和 SELECTED 對應的原因
+select_item() { # index reason
+  local i="$1" j
+  for j in "${!SELECTED[@]}"; do
+    if [ "${SELECTED[$j]}" = "$i" ]; then
+      case "${REASONS[$j]}" in *"$2"*) ;; *) REASONS[$j]="${REASONS[$j]}; $2" ;; esac
+      return
+    fi
+  done
+  SELECTED+=("$i"); REASONS+=("$2")
+}
+
+# 完整檔案清單：追蹤的加上沒被忽略的新檔，只留實際存在的一般檔案（和副本一致）。
+tree_files() { # NUL-separated
+  git ls-files -co --exclude-standard -z | while IFS= read -r -d '' file; do
+    [ -f "$file" ] && printf '%s\0' "$file"
+  done
+}
+
+UNCOVERED=(); IGNORED=()
+if [ "$QUICK" = 1 ]; then
+  if [ -z "$BASE_REF" ]; then
+    git rev-parse --verify -q master >/dev/null || { echo "FAIL: no master branch to compare with; pass --base REF"; exit 1; }
+    BASE_REF="$(git merge-base HEAD master)" || { echo "FAIL: cannot find a merge-base with master; pass --base REF"; exit 1; }
+  fi
+  BASE_SHA="$(git rev-parse --verify -q "$BASE_REF^{commit}")" || { echo "FAIL: unknown base: $BASE_REF"; exit 1; }
+  CHANGED=()
+  while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done < <( { git diff --name-only "$BASE_SHA" --; git ls-files -o --exclude-standard; } | LC_ALL=C sort -u )
+  echo "quick mode: base ${BASE_SHA:0:12}, ${#CHANGED[@]} changed file(s)"
+
+  for f in "${CHANGED[@]}"; do
+    hit=0
+    # 1. 破壞目標就是這個檔案
+    for i in "${!FILES[@]}"; do
+      if [ "${FILES[$i]}" = "$f" ]; then select_item "$i" "targets changed file $f"; hit=1; fi
+    done
+    # 2. 項目的 expect／sed／名稱提到這個檔案（測試檔用檔名比對）
+    key="$f"
+    case "$f" in backend/tests/*|frontend/e2e/*) key="$(basename "$f")" ;; esac
+    for i in "${!NAMES[@]}"; do
+      [ "${FILES[$i]}" = "$f" ] && continue
+      case "${NAMES[$i]}|${EXPRS[$i]}|${EXPECTS[$i]}" in
+        *"$key"*) select_item "$i" "mentions changed file $f"; hit=1 ;;
+      esac
+    done
+    [ "$hit" = 1 ] && continue
+    case "$f" in
+      backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|.githooks/*)
+        # 測試、冒煙測試、驗證腳本的改動可能削弱偵測，卻不會對應到任何破壞目標。
+        UNCOVERED+=("$f") ;;
+      *.md|docs/*|.gitignore)
+        IGNORED+=("$f") ;;
+      *)
+        # 沒有任何破壞項目的檔案（例如沒有項目的程式碼）：只能照實列出。
+        UNCOVERED+=("$f") ;;
+    esac
+  done
+
+  # 會削弱偵測的改動：快速模式沒有項目能檢查它，要求完整模式（或明說接受）。
+  RISKY=()
+  for f in "${UNCOVERED[@]+"${UNCOVERED[@]}"}"; do
+    case "$f" in
+      backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|.githooks/*) RISKY+=("$f") ;;
+    esac
+  done
+  if [ "${#RISKY[@]}" -gt 0 ] && [ "$ALLOW_UNMAPPED" = 0 ]; then
+    echo "QUICK MODE REFUSED: these changed files can weaken detection but no mutation targets or mentions them:"
+    printf '  %s\n' "${RISKY[@]}"
+    echo "Run the full mode (no arguments), or pass --allow-unmapped to accept that they stay unchecked."
+    echo "FAIL: quick mode refused"
+    exit 1
+  fi
+
+  # 固定抽查
+  for s in "${SPOTS[@]+"${SPOTS[@]}"}"; do
+    found=0
+    for i in "${!NAMES[@]}"; do
+      if [ "${NAMES[$i]}" = "$s" ]; then select_item "$i" "fixed spot check"; found=1; fi
+    done
+    if [ "$found" = 0 ]; then echo "FAIL: #spot item not found in $MUTATIONS: $s"; exit 1; fi
+  done
+  if [ "${#SELECTED[@]}" -eq 0 ]; then
+    echo "FAIL: quick mode selected no mutation (add #spot lines to $MUTATIONS)"
+    exit 1
+  fi
+  # 依 mutations.txt 的順序跑
+  ORDER=()
+  for i in "${!NAMES[@]}"; do
+    for j in "${!SELECTED[@]}"; do [ "${SELECTED[$j]}" = "$i" ] && ORDER+=("$i"); done
+  done
+else
+  ORDER=("${!NAMES[@]}")
+fi
+
+print_selection() {
+  if [ "$QUICK" = 1 ]; then
+    echo "selected ${#ORDER[@]} of $TOTAL mutation(s):"
+    for i in "${ORDER[@]}"; do
+      for j in "${!SELECTED[@]}"; do
+        [ "${SELECTED[$j]}" = "$i" ] && echo "  - ${NAMES[$i]}  [${REASONS[$j]}]"
+      done
+    done
+    [ "${#UNCOVERED[@]}" -gt 0 ] && { echo "changed files NOT covered by any mutation:"; printf '  %s\n' "${UNCOVERED[@]}"; }
+    [ "${#IGNORED[@]}" -gt 0 ] && { echo "changed files ignored (docs only):"; printf '  %s\n' "${IGNORED[@]}"; }
+  fi
+}
+if [ "$LIST" = 1 ]; then
+  print_selection
+  echo "PARTIAL: --list only, nothing was run"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- 狀態檔（接著跑）
+STATE_DIR="$(git rev-parse --absolute-git-dir)/check-verify"
+mkdir -p "$STATE_DIR"
+RESULTS="$STATE_DIR/results"
+fingerprint() {
+  {
+    echo "head $(git rev-parse HEAD)"
+    echo "mutations $(sha1sum <"$MUTATIONS" | cut -d' ' -f1)"
+    echo "mode quick=$QUICK base=${BASE_SHA:-} allow=$ALLOW_UNMAPPED"
+    echo "tree"
+    tree_files | xargs -0 sha1sum | LC_ALL=C sort -k2
+  } | sha1sum | cut -d' ' -f1
+}
+FP="$(fingerprint)"
+if [ "$RESUME" = 1 ]; then
+  if [ ! -f "$STATE_DIR/fingerprint" ] || [ ! -f "$RESULTS" ]; then
+    echo "FAIL: nothing to resume (no saved run in $STATE_DIR)"
+    exit 1
+  fi
+  if [ "$(cat "$STATE_DIR/fingerprint")" != "$FP" ]; then
+    echo "FAIL: refusing to resume: the commit, $MUTATIONS, the working tree or the mode changed since the saved run."
+    echo "Start again without --resume (this discards the saved results)."
+    exit 1
+  fi
+  echo "resuming: $(wc -l <"$RESULTS" | tr -d ' ') item(s) already done"
+else
+  : >"$RESULTS"
+  echo "$FP" >"$STATE_DIR/fingerprint"
+fi
+done_status() { # name -> status or empty
+  awk -F'\t' -v n="$1" '$1 == n { s = $2 } END { print s }' "$RESULTS"
+}
+
+# ---------------------------------------------------------------- 暫存
 WORK=$(mktemp -d)
 NM="$WORK/nm"
+TMPROOT="$WORK/tmp"
+mkdir -p "$TMPROOT"
+export TMPDIR="$TMPROOT" # verify.sh 的 SCRATCH 和 e2e/run.sh 的 OUT 都建在這裡，會跟著 $WORK 一起刪掉
+INTERRUPT=0
 
 # 把 node_modules 從副本換回 $WORK/nm。失敗就中止，絕不在它還在 p 裡面時刪除。
 release_nm() {
@@ -46,25 +260,72 @@ cleanup() {
     return
   fi
   rm -rf "$WORK"
+  if [ "$INTERRUPT" = 1 ]; then
+    echo "INTERRUPTED: stopped before finishing; completed results are saved, continue with: bash scripts/check-verify.sh --resume"
+  fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'INTERRUPT=1; exit 130' INT TERM
+
+env_error() { # message
+  echo "ENV ERROR: $1"
+  echo "This is an environment problem, not a verdict on any mutation. Completed results are saved; fix the machine and run: bash scripts/check-verify.sh --resume"
+  echo "ENV ERROR"
+  exit 2
+}
+
+# 判斷這次失敗是不是環境造成的。有就印原因。
+ENV_PATTERN='fork: (retry|Resource|Cannot|Invalid)|Resource temporarily unavailable|Cannot allocate memory|No space left on device|0xC000012D|0xc0000142|STATUS_DLL_INIT_FAILED|ENOSPC|EMFILE|Too many open files|couldn.t create (signal|pipe|child)|child_info_fork|Win32 error (8|1455)'
+env_reason() { # status logfile
+  local status="$1" log="$2" hit
+  if [ "$status" -ge 128 ]; then echo "verify.sh was killed (exit status $status)"; return 0; fi
+  hit="$(grep -Eao -m1 -- "$ENV_PATTERN" "$log" 2>/dev/null | head -n 1)"
+  if [ -n "$hit" ]; then echo "log contains \"$hit\""; return 0; fi
+  if ! grep -aq '^FAIL' "$log"; then echo "verify.sh failed without printing any FAIL line"; return 0; fi
+  return 1
+}
+
+# ---------------------------------------------------------------- 副本
+EXPECTED="$WORK/expected.txt"
+MANIFEST_BASE="$WORK/manifest.base"
+manifest() { (cd "$WORK/p" && find . -type f -not -path './frontend/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha1sum); }
 
 fresh_copy() {
   safe_rm_copy
-  mkdir -p "$WORK/p"
-  git ls-files -co --exclude-standard -z | while IFS= read -r -d '' file; do
-    [ -f "$file" ] || continue
-    mkdir -p "$WORK/p/$(dirname "$file")"
-    cp -p "$file" "$WORK/p/$file"
-  done
+  mkdir -p "$WORK/p" || return 1
+  tree_files | while IFS= read -r -d '' file; do
+    mkdir -p "$WORK/p/$(dirname "$file")" && cp -p "$file" "$WORK/p/$file" || exit 1
+  done || return 1
   : >"$WORK/p/.mutation-copy" # tells verify.sh it runs inside a mutation copy
+  tree_files | tr '\0' '\n' | sed 's|^|./|' >"$EXPECTED"
+  echo "./.mutation-copy" >>"$EXPECTED"
+  LC_ALL=C sort -o "$EXPECTED" "$EXPECTED"
+  manifest >"$MANIFEST_BASE" || return 1
+}
+
+# 只還原被改的檔案，再證明整個副本回到乾淨狀態；證明不了就整份重建。
+RESET_FALLBACKS=0
+reset_copy() { # relative path of the file the previous item changed
+  local changed="$1" extra
+  release_nm
+  [ -n "$changed" ] && cp -p "$changed" "$WORK/p/$changed"
+  # 刪掉所有不在追蹤清單裡的檔案（__pycache__、dist、資料庫、測試輸出…）
+  (cd "$WORK/p" && find . -type f -not -path './frontend/node_modules/*' | LC_ALL=C sort | comm -13 "$EXPECTED" - | tr '\n' '\0' | xargs -0 -r rm -f)
+  if manifest 2>/dev/null | cmp -s - "$MANIFEST_BASE"; then
+    return 0
+  fi
+  RESET_FALLBACKS=$((RESET_FALLBACKS + 1))
+  echo "reset fallback: the copy did not match its clean state, rebuilding it"
+  fresh_copy || env_error "cannot rebuild the copy"
 }
 
 with_nm() {
-  mv "$NM" "$WORK/p/frontend/node_modules" || { echo "FAIL: cannot move node_modules into the copy"; exit 1; }
+  mv "$NM" "$WORK/p/frontend/node_modules" || env_error "cannot move node_modules into the copy"
 }
 
+clear_tmp() { rm -rf "$TMPROOT" && mkdir -p "$TMPROOT"; }
+
+# ---------------------------------------------------------------- 起跑前檢查
 SRC_NM="$VERIFY_SOURCE_ROOT/frontend/node_modules"
 if [ ! -d "$SRC_NM" ]; then
   echo "FAIL: $SRC_NM not found; run npm ci in frontend first (the frontend mutations need it)"
@@ -74,15 +335,27 @@ if [ -n "$(find "$SRC_NM" -type l -print -quit)" ]; then
   echo "FAIL: $SRC_NM contains links; refusing to copy it"
   exit 1
 fi
+free_kb="$(df -Pk "$WORK" | awk 'NR == 2 { print $4 }')"
+if [ -n "$free_kb" ] && [ "$free_kb" -lt 2097152 ]; then
+  env_error "less than 2 GB free on the disk holding $WORK ($((free_kb / 1024)) MB)"
+fi
+
+print_selection
 START=$SECONDS
-cp -r "$SRC_NM" "$NM" || { echo "FAIL: cannot copy node_modules"; exit 1; }
+cp -r "$SRC_NM" "$NM" || env_error "cannot copy node_modules (disk full or out of resources?)"
 echo "node_modules copied in $((SECONDS - START))s"
 
-fresh_copy
+START=$SECONDS
+fresh_copy || env_error "cannot build the copy"
+echo "copy built in $((SECONDS - START))s"
 with_nm
 START=$SECONDS
 if ! (cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/baseline.log" 2>&1; then
   tail -n 20 "$WORK/baseline.log"
+  # 沒改過的副本都過不了：先看是不是環境問題。
+  if reason="$(env_reason 1 "$WORK/baseline.log")" && [ "$reason" != "verify.sh failed without printing any FAIL line" ]; then
+    env_error "baseline failed: $reason"
+  fi
   echo "FAIL: verify.sh does not pass on an unmodified copy"
   echo "A check may depend on ignored files such as installed packages."
   exit 1
@@ -101,31 +374,43 @@ if [ "$(tail -n 1 "$WORK/baseline.log")" != "PASS" ]; then
 fi
 release_nm
 echo "baseline: passes ($(grep '^smoke results ok: ' "$WORK/baseline.log")) in $((SECONDS - START))s"
+clear_tmp
 
-total=0
+# ---------------------------------------------------------------- 逐項
+ran=0
 missed=0
-while IFS='|' read -r name file expr <&3; do
-  case "$name" in ''|\#*) continue ;; esac
-  total=$((total + 1))
-  # Optional trailing "  ## expect: <regex>": the mutation counts as caught only if the log matches the regex,
-  # so a frontend mutation cannot be "caught" by an unrelated error such as a compile error.
-  expect=""
-  case "$expr" in
-    *"  ## expect: "*) expect="${expr##*  ## expect: }"; expr="${expr%%  ## expect: *}" ;;
-  esac
+caught=0
+skipped=0
+LAST_FILE=""
+RUN_START=$SECONDS
+for i in "${ORDER[@]}"; do
+  name="${NAMES[$i]}"; file="${FILES[$i]}"; expr="${EXPRS[$i]}"; expect="${EXPECTS[$i]}"
+
+  prev="$(done_status "$name")"
+  if [ -n "$prev" ]; then
+    skipped=$((skipped + 1))
+    case "$prev" in caught) caught=$((caught + 1)) ;; *) missed=$((missed + 1)) ;; esac
+    echo "already done ($prev): $name"
+    continue
+  fi
+  ran=$((ran + 1))
   frontend=0
   case "$file" in frontend/*) frontend=1 ;; esac
-  fresh_copy
+  T0=$SECONDS
+  reset_copy "$LAST_FILE"
+  LAST_FILE=""
+  T_RESET=$((SECONDS - T0))
   target="$WORK/p/$file"
   if [ ! -f "$target" ]; then
     echo "NOT APPLIED: $name ($file not found)"
-    missed=$((missed + 1))
+    missed=$((missed + 1)); printf '%s\t%s\n' "$name" "not-applied" >>"$RESULTS"
     continue
   fi
+  LAST_FILE="$file"
   sed "$expr" "$target" >"$target.new" && mv "$target.new" "$target"
   if cmp -s "$file" "$target"; then
     echo "NOT APPLIED: $name (sed changed nothing)"
-    missed=$((missed + 1))
+    missed=$((missed + 1)); printf '%s\t%s\n' "$name" "not-applied" >>"$RESULTS"
     continue
   fi
   if [ "$frontend" = 1 ]; then
@@ -140,24 +425,32 @@ while IFS='|' read -r name file expr <&3; do
   secs=$((SECONDS - START))
   unset VERIFY_ONLY
   release_nm
+  if [ "$status" -ne 0 ] && reason="$(env_reason "$status" "$WORK/run.log")"; then
+    tail -n 8 "$WORK/run.log" | sed 's/^/    /'
+    env_error "while running \"$name\": $reason"
+  fi
   if [ "$status" -eq 0 ]; then
     echo "MISSED: $name"
-    missed=$((missed + 1))
+    missed=$((missed + 1)); printf '%s\t%s\n' "$name" "missed" >>"$RESULTS"
   elif [ -n "$expect" ] && ! grep -Eq -- "$expect" "$WORK/run.log"; then
     echo "WRONG REASON: $name (failed, but the log does not match: $expect) ::"
     tail -n 8 "$WORK/run.log" | sed 's/^/    /'
-    missed=$((missed + 1))
+    missed=$((missed + 1)); printf '%s\t%s\n' "$name" "wrong-reason" >>"$RESULTS"
   else
-    echo "caught (${secs}s): $name :: $(grep -E '^FAIL' "$WORK/run.log" | tail -n 1)${expect:+ [matched: $expect]}"
+    echo "caught (${secs}s, reset ${T_RESET}s): $name :: $(grep -E '^FAIL' "$WORK/run.log" | tail -n 1)${expect:+ [matched: $expect]}"
+    caught=$((caught + 1)); printf '%s\t%s\n' "$name" "caught" >>"$RESULTS"
   fi
-done 3<"$MUTATIONS"
+  clear_tmp
+done
+echo "mutation loop: ${ran} run, ${skipped} already done, in $((SECONDS - RUN_START))s; reset fallbacks: $RESET_FALLBACKS"
 
-if [ "$total" -eq 0 ]; then
-  echo "FAIL: no mutations listed in $MUTATIONS"
-  exit 1
-fi
+rm -f "$STATE_DIR/fingerprint" "$RESULTS"
 if [ "$missed" -gt 0 ]; then
-  echo "FAIL: $missed of $total mutation(s) not caught"
+  echo "FAIL: $missed of ${#ORDER[@]} mutation(s) not caught"
   exit 1
 fi
-echo "PASS: all $total mutation(s) caught"
+if [ "$QUICK" = 1 ]; then
+  echo "PARTIAL: quick mode, $caught of $TOTAL mutation(s) run and caught; this is NOT a full verification. Run without arguments for the full check."
+  exit 0
+fi
+echo "PASS: all ${#ORDER[@]} mutation(s) caught"
