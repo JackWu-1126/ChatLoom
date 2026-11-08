@@ -14,7 +14,7 @@ from datetime import datetime, timezone  # noqa: E402
 
 from app import auth  # noqa: E402
 from app.db import SessionLocal, prepare_database  # noqa: E402
-from app.models import Bot, Broadcast, User  # noqa: E402
+from app.models import Bot, Broadcast, Contact, User  # noqa: E402
 
 BOT_NAME = "冒煙測試機器人"
 
@@ -37,6 +37,8 @@ BROADCASTS = [
     # An interrupted send: the number is only a lower bound, and 0 must not read as "nobody received it".
     ("B-interrupted", "interrupted", None, None, "傳送途中中斷：seed note"),
     ("B-interrupted-zero", "interrupted", None, "2026-03-09T00:00:00", "傳送途中中斷：seed note"),
+    # Too late when the scheduler got to it: not sent, red, and the time column shows the scheduled time.
+    ("B-missed", "missed", None, "2026-03-11T00:00:00", "排程時間 2026-03-11 00:00 UTC 已過超過 24 小時（上限），沒有送出。"),
     ("B-cancelled", "cancelled", None, "2026-12-01T00:00:00", ""),
     ("B-draft", "draft", None, None, ""),
     ("B-unknown", "paused-by-someone", None, None, ""),
@@ -55,7 +57,9 @@ with SessionLocal() as db:
     db.add(bot)
     # A user exists, so the login page shows the normal sign-in instead of the first-run setup form.
     db.add(User(email="smoke@example.test", name="Smoke", password_hash=auth.hash_password("smoke-password-1"), role="admin"))
+    # One WebChat visitor, so an unfiltered broadcast has an audience (WebChat needs no outside call: recording is delivering).
     db.flush()
+    db.add(Contact(bot_id=bot.id, channel="webchat", external_id="smoke-visitor"))
     for name, status, sent, scheduled, error in BROADCASTS:
         count, progress = PROGRESS.get(name, (1, None))
         db.add(

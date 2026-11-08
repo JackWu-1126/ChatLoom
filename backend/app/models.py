@@ -133,7 +133,7 @@ class Broadcast(Base):
     name: Mapped[str] = mapped_column(String(100))
     conditions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     message: Mapped[dict[str, Any]] = mapped_column(JSON)
-    # draft | scheduled | sending | sent | partial | failed | interrupted | cancelled (meaning of each: app/broadcasts.py)
+    # draft | scheduled | sending | sent | partial | failed | interrupted | missed | cancelled (meaning of each: app/broadcasts.py)
     status: Mapped[str] = mapped_column(String(20), default="draft")
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")

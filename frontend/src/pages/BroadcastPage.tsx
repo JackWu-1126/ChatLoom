@@ -3,7 +3,18 @@ import { api, Broadcast, Condition, Tag } from "../api";
 import { useBot } from "../App";
 import { CHANNEL_LABEL } from "../components";
 import { useLoad } from "../useLoad";
-import { broadcastCount, broadcastNeedsAttention, broadcastRequestError, broadcastResult, broadcastStatusLabel, broadcastTime } from "./broadcastStatus";
+import {
+  MISSED_HINT,
+  NO_AUDIENCE_HINT,
+  broadcastCount,
+  broadcastNeedsAttention,
+  broadcastNoAudienceText,
+  broadcastRequestError,
+  broadcastResult,
+  broadcastStatusLabel,
+  broadcastTime,
+  isNoAudienceError,
+} from "./broadcastStatus";
 
 interface Preview {
   total: number;
@@ -125,7 +136,14 @@ export default function BroadcastPage() {
               setStatusAlert(result.alert);
               reloadHistory();
             } catch (err) {
-              setStatus(broadcastRequestError(err instanceof Error ? err.message : String(err)));
+              const message = err instanceof Error ? err.message : String(err);
+              if (isNoAudienceError(message)) {
+                setStatus(broadcastNoAudienceText(message)); // refused before anything was written or sent
+                setStatusAlert(true);
+                api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
+                return;
+              }
+              setStatus(broadcastRequestError(message));
               setStatusAlert(true);
               reloadHistory(); // the broadcast may exist anyway; a failing reload keeps the message above and the old table
             } finally {
@@ -139,11 +157,13 @@ export default function BroadcastPage() {
           <label className="field"><span>圖片網址（選填）</span><input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></label>
           <p className="muted small">LINE 推播會使用官方帳號的訊息額度；分得越細，用量越少。</p>
           <button className="btn primary" disabled={!preview?.total || sending}>立即推播</button>
+          {preview?.total === 0 && <p className="error small">{NO_AUDIENCE_HINT}</p>}
           {status && <p className={statusAlert ? "error" : undefined} style={{ whiteSpace: "pre-line" }}>{status}</p>}
         </form>
       </div>
       <div className="card">
         <h2>推播紀錄</h2>
+        <p className="muted small">{MISSED_HINT}</p>
         {historyError && <p className="error small">推播紀錄讀取失敗：{historyError}（表格可能不是最新）</p>}
         <table>
           <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th><th>說明</th></tr></thead>

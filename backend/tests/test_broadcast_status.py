@@ -232,10 +232,8 @@ def test_all_accepted_is_sent_with_empty_error(client, net, path):
     assert message_count(bot_id) == 12  # image + text each
 
 
-@PATHS
-def test_empty_audience_stays_sent(client, net, path):  # unchanged by this work
-    bot_id = setup(client)
-    assert send(client, bot_id, path) == ("sent", 0, "")
+# An empty audience used to end as "sent 0 people". It is now refused (immediate and when scheduling) or ends as failed
+# when the audience emptied by the time it was due: see test_broadcast_schedule_guards.py.
 
 
 # ---- the clients: httpx errors become ChannelError ------------------------------------------------------------

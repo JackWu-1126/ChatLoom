@@ -27,6 +27,29 @@ UTC_OFFSET_HOURS = int(os.environ.get("CHATLOOM_UTC_OFFSET_HOURS", "8"))
 # Background scheduler for journeys (seconds between ticks). 0 disables it, e.g. in tests.
 SCHEDULER_INTERVAL = int(os.environ.get("CHATLOOM_SCHEDULER_INTERVAL", "15"))
 
+# A scheduled broadcast whose time passed more than this many hours ago is not sent; it becomes "missed" (see broadcasts.py).
+# Valid: a finite number > 0 and <= 87600 (10 years). 0 does NOT mean "no limit": the scheduler runs every few seconds, so
+# nearly every broadcast is a little late and a limit of 0 would turn all of them into "missed"; a negative value does
+# the same to broadcasts that are not due yet. The maximum keeps `now - timedelta(hours=...)` far from OverflowError
+# (datetime.min is about 2000 years back) while being longer than any sensible outage. An invalid value stops startup.
+BROADCAST_MAX_LATE_HOURS_MAX = 87600.0
+
+
+def _max_late_hours() -> float:
+    name = "CHATLOOM_BROADCAST_MAX_LATE_HOURS"
+    raw = os.environ.get(name, "24")
+    rule = f"must be a finite number greater than 0 and at most {BROADCAST_MAX_LATE_HOURS_MAX:g} (hours; 0 does not disable the limit)"
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name}={raw!r} is not a number; it {rule}") from None
+    if not (0 < value <= BROADCAST_MAX_LATE_HOURS_MAX):  # also rejects nan, and inf (above the maximum)
+        raise ValueError(f"{name}={raw!r} is out of range; it {rule}")
+    return value
+
+
+BROADCAST_MAX_LATE_HOURS = _max_late_hours()
+
 # Meta Messenger Platform (Messenger and Instagram Direct). Versions expire about two years after release.
 META_GRAPH_BASE = os.environ.get("CHATLOOM_META_GRAPH_BASE", "https://graph.facebook.com").rstrip("/")
 META_GRAPH_VERSION = os.environ.get("CHATLOOM_META_GRAPH_VERSION", "v26.0")
