@@ -34,6 +34,7 @@ s="$(mktemp -d)"; echo x >"$s/leak.txt"
 if [ -n "${STUB_DIRTY:-}" ] && grep -q BAD a.txt; then echo junk >>d.txt; fi
 if grep -q ENVX b.txt && [ -n "${STUB_ENV:-}" ]; then echo "bash: fork: retry: Resource temporarily unavailable"; echo "FAIL: backend tests"; exit 1; fi
 if grep -q ENVX b.txt && [ -n "${STUB_KILL:-}" ]; then kill -9 $$; fi
+if grep -q ENVX b.txt && [ -n "${STUB_NOFAIL:-}" ]; then exit 1; fi
 if grep -q SLOW c.txt; then sleep "${STUB_SLEEP:-2}"; fi
 if grep -Eq "BAD|ENVX" a.txt b.txt c.txt; then echo "FAIL: backend tests"; exit 1; fi
 echo "smoke results ok: 6 of 6"
@@ -87,6 +88,11 @@ echo "3b. a verify.sh killed by a signal is also ENV ERROR"
 S="$ROOT/s3b"; make_stub "$S"
 STUB_KILL=1 run "$S" "$ROOT/3b.log"; st=$?
 check "exit 2 and ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3b.log")" = "ENV ERROR" ]; echo $?)"
+
+echo "3c. a failure without any FAIL line (verify.sh itself broke) is ENV ERROR too"
+S="$ROOT/s3c"; make_stub "$S"
+STUB_NOFAIL=1 run "$S" "$ROOT/3c.log"; st=$?
+check "exit 2 and ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3c.log")" = "ENV ERROR" ]; echo $?)"
 
 echo "4. resume: refused when the tree changed, continues when it did not"
 S="$ROOT/s3"
