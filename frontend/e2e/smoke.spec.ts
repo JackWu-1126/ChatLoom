@@ -324,3 +324,139 @@ test("broadcast to an audience of 0 shows a clear notice, is neither sent nor a 
   await expect(page.getByRole("row")).toHaveCount(rowsBefore);
   await expect(page.getByRole("cell", { name: "零人測試", exact: true })).toHaveCount(0);
 });
+
+// Scheduling and cancelling. These tests add rows to the history (and the server is the real throwaway backend), so they run
+// after the history test above, which counts every row. The seeded audience is one WebChat visitor.
+const SCHEDULE_LOCAL = "2030-01-02T03:04"; // typed into the datetime-local input; the browser (Asia/Taipei, +08:00) reads it as local
+const SCHEDULE_ISO = "2030-01-01T19:04:00.000Z"; // what must reach the server: the same moment with an explicit zone
+
+test("scheduled broadcast is created from a local time, listed as scheduled with that time, and can be cancelled after a confirmation", async ({ page }) => {
+  await signIn(page);
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.accept();
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByText("符合 1 人")).toBeVisible();
+  const local = await page.evaluate((v) => new Date(v).toLocaleString(), SCHEDULE_LOCAL);
+
+  // Immediate sending stays the default: no time input and the old button.
+  await expect(page.getByRole("button", { name: "立即推播" })).toBeVisible();
+  await expect(page.getByLabel("排程時間（你的本地時間）")).toHaveCount(0);
+  await page.getByRole("radio", { name: "排程推播" }).check();
+  await expect(page.getByRole("button", { name: "立即推播" })).toHaveCount(0);
+  await page.getByLabel("排程時間（你的本地時間）").fill(SCHEDULE_LOCAL);
+  await page.getByLabel("推播名稱（內部用）").fill("排程冒煙");
+  await page.getByLabel("文字").fill("哈囉");
+
+  const request = page.waitForRequest((r) => r.method() === "POST" && /\/broadcasts$/.test(r.url()));
+  await page.getByRole("button", { name: "排程推播" }).click();
+  const body = (await request).postDataJSON();
+  expect(body.scheduled_at, "sent as an ISO time with a zone, converted from the local time").toBe(SCHEDULE_ISO);
+
+  expect(dialogs[0], "the confirm names the local time").toContain(local);
+  expect(dialogs[0], "the confirm names the number of people").toContain("1 人");
+  const form = page.locator("form");
+  await expect(form.getByText(`已排程：${local} 推播`)).toBeVisible();
+
+  const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "排程冒煙", exact: true }) });
+  await expect(row.getByRole("cell").nth(3)).toHaveText("已排程");
+  await expect(row.getByRole("cell").nth(4), "the scheduled time in local time").toHaveText(local);
+  const cancel = row.getByRole("button", { name: "取消排程" });
+  await expect(cancel).toBeVisible();
+  // Only rows that are still scheduled have the button.
+  await expect(page.getByRole("row").filter({ has: page.getByRole("cell", { name: "B-sent-now", exact: true }) }).getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("row").filter({ has: page.getByRole("cell", { name: "B-cancelled", exact: true }) }).getByRole("button")).toHaveCount(0);
+
+  // Declining the confirmation changes nothing.
+  let accept = false;
+  page.removeAllListeners("dialog");
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void (accept ? dialog.accept() : dialog.dismiss());
+  });
+  const before = dialogs.length;
+  await cancel.click();
+  expect(dialogs.length).toBe(before + 1);
+  expect(dialogs[before], "the cancel confirm names the broadcast").toContain("排程冒煙");
+  expect(dialogs[before], "the cancel confirm names the scheduled time").toContain(local);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("已排程");
+
+  accept = true;
+  await cancel.click();
+  await expect(row.getByRole("cell").nth(3)).toHaveText("已取消");
+  await expect(row.getByRole("button")).toHaveCount(0);
+  await expect(row.getByRole("cell").nth(4), "the time stays visible after cancelling").toHaveText(local);
+  await expect(page.getByText(/取消排程失敗/)).toHaveCount(0);
+});
+
+test("scheduling blocks a past time in the browser, shows the server's refusal as written, and shows a failed cancel as written", async ({ page }) => {
+  await signIn(page);
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.accept();
+  });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/broadcasts$/.test(r.url())) posts.push(r.url());
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByText("符合 1 人")).toBeVisible();
+  await page.getByRole("radio", { name: "排程推播" }).check();
+  await page.getByLabel("推播名稱（內部用）").fill("過去時間測試");
+  await page.getByLabel("文字").fill("哈囉");
+  const when = page.getByLabel("排程時間（你的本地時間）");
+  const submit = page.getByRole("button", { name: "排程推播" });
+  const form = page.locator("form");
+
+  // A past time never reaches the confirm dialog or the server.
+  await when.fill("2020-01-01T00:00");
+  await submit.click();
+  const past = form.getByText("排程時間已過，請選擇未來的時間。");
+  await expect(past).toBeVisible();
+  expect(await past.evaluate((e) => getComputedStyle(e).color), "the past-time notice is red").toBe(DANGER);
+  expect(dialogs, "no confirm for a past time").toEqual([]);
+  expect(posts, "no request for a past time").toEqual([]);
+  await expect(submit).toBeEnabled();
+
+  // The server refuses a past time too (here the browser check is bypassed by rewriting the request): its message is shown
+  // as written; the validation error comes as an array, which must become text, not "[object Object]" or JSON.
+  await when.fill(SCHEDULE_LOCAL);
+  await page.route("**/api/admin/bots/*/broadcasts", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), scheduled_at: "2020-01-01T00:00:00.000Z" }) });
+  });
+  await submit.click();
+  const refused = form.getByText(/scheduled_at must be in the future/);
+  await expect(refused).toBeVisible();
+  await expect(refused).toContainText("Value error, scheduled_at must be in the future");
+  await expect(refused).not.toContainText("[object Object]");
+  await expect(refused).not.toContainText('"msg"');
+  expect(await refused.evaluate((e) => getComputedStyle(e).color), "the server refusal is red").toBe(DANGER);
+  expect(dialogs.length, "the confirm was shown once for the refused request").toBe(1);
+  await page.unroute("**/api/admin/bots/*/broadcasts");
+
+  // A cancel that the server refuses (409): its message is shown as written and the table is reloaded. The broadcast is
+  // really created, then cancelled behind the page's back, so the page still believes it is scheduled.
+  await page.getByLabel("推播名稱（內部用）").fill("排程衝突測試");
+  await submit.click();
+  const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "排程衝突測試", exact: true }) });
+  await expect(row.getByRole("cell").nth(3)).toHaveText("已排程");
+  const headers = { "X-Admin-Token": KEY };
+  const list = await (await page.request.get("/api/admin/bots/1/broadcasts", { headers })).json();
+  const id = list.find((b: { name: string }) => b.name === "排程衝突測試").id;
+  const first = await page.request.post(`/api/admin/broadcasts/${id}/cancel`, { headers });
+  expect(first.status()).toBe(200);
+
+  await row.getByRole("button", { name: "取消排程" }).click();
+  const failed = page.getByText(/取消排程失敗/);
+  await expect(failed).toBeVisible();
+  await expect(failed).toContainText("只有排程中的推播可以取消");
+  expect(await failed.evaluate((e) => getComputedStyle(e).color), "the failed cancel is red").toBe(DANGER);
+  await expect(row.getByRole("cell").nth(3), "the table was reloaded").toHaveText("已取消");
+  await expect(row.getByRole("button")).toHaveCount(0);
+});

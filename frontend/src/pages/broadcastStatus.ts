@@ -71,8 +71,9 @@ export function broadcastCount(b: Pick<Broadcast, "status" | "sent_count">): str
 
 // The text shown right after pressing send. Never reports a non-sent result as "LINE failed": the cause may be Messenger,
 // and for partial/failed some people may already have the message, so it always warns against resending.
-export function broadcastResult(b: Pick<Broadcast, "status" | "sent_count" | "error">): { text: string; alert: boolean } {
+export function broadcastResult(b: Pick<Broadcast, "status" | "sent_count" | "error" | "scheduled_at">): { text: string; alert: boolean } {
   const detail = b.error ? `\n${b.error}` : "";
+  if (b.status === "scheduled" && b.scheduled_at) return { text: `已排程：${localTime(b.scheduled_at)} 推播${detail}`, alert: false };
   if (b.status === "sent") return { text: `已送出 ${b.sent_count} 人${detail}`, alert: false };
   if (b.status === "partial") {
     return { text: `部分送達：${b.sent_count} 人已收到，其餘人未送達或結果不明。可能已有人收到，請不要直接重送。${detail}`, alert: true };
@@ -100,4 +101,34 @@ export function broadcastRequestError(message: string): string {
 export function broadcastTime(b: Pick<Broadcast, "status" | "sent_at" | "scheduled_at" | "progress_at">): string {
   if (!b.sent_at && (b.status === "sending" || b.status === "interrupted") && b.progress_at) return b.progress_at;
   return b.sent_at ?? b.scheduled_at ?? "";
+}
+
+// Scheduling. The input is a datetime-local value ("2030-01-02T03:04", the browser's own time zone); the server wants a time
+// with a zone, so it is sent as an ISO string in UTC. An empty or unreadable value gives null.
+export function scheduleToIso(value: string): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// Not in the future (the server refuses these too; this only saves the round trip and the confirm dialog).
+export function scheduleIsPast(value: string, now: number = Date.now()): boolean {
+  const d = new Date(value);
+  return !Number.isNaN(d.getTime()) && d.getTime() <= now;
+}
+
+export const SCHEDULE_PAST_TEXT = "排程時間已過，請選擇未來的時間。";
+export const SCHEDULE_EMPTY_TEXT = "請選擇排程時間。";
+
+export function localTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+}
+
+export function scheduleConfirmText(localWhen: string, total: number): string {
+  return `確定在 ${localWhen} 推播給 ${total} 人？到時才會送出，送出後無法收回；在那之前可以取消排程。`;
+}
+
+export function cancelConfirmText(name: string, scheduledAt: string | undefined): string {
+  return `確定取消排程推播「${name}」${scheduledAt ? `（原定 ${localTime(scheduledAt)}）` : ""}？取消後不會送出。`;
 }

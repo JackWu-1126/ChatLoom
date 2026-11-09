@@ -38,9 +38,22 @@ export function authHeaders(): Record<string, string> {
 
 export class AuthError extends Error {}
 
+/** FastAPI's detail is a string (HTTPException) or an array of {loc, msg} (request validation); both become readable text. */
+export function detailText(detail: unknown): string | null {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail) || detail.length === 0) return null;
+  const parts = detail.map((d) => {
+    if (typeof d === "string") return d;
+    const msg = d && typeof d.msg === "string" ? d.msg : JSON.stringify(d);
+    const loc = d && Array.isArray(d.loc) ? d.loc.filter((x: unknown) => x !== "body" && x !== "query").join(".") : "";
+    return loc ? `${loc}：${msg}` : msg;
+  });
+  return parts.join("\n");
+}
+
 async function failure(r: Response): Promise<Error> {
   const detail = await r.json().catch(() => ({}));
-  return new Error(typeof detail.detail === "string" ? detail.detail : `${r.status} ${r.statusText}`);
+  return new Error(detailText(detail.detail) ?? `${r.status} ${r.statusText}`);
 }
 
 /** Login, setup and status live outside /api/admin and don't need a credential. */

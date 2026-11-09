@@ -14,7 +14,14 @@ import {
   broadcastStatusLabel,
   broadcastTime,
   broadcastErrorText,
+  cancelConfirmText,
   isNoAudienceError,
+  localTime,
+  SCHEDULE_EMPTY_TEXT,
+  SCHEDULE_PAST_TEXT,
+  scheduleConfirmText,
+  scheduleIsPast,
+  scheduleToIso,
 } from "./broadcastStatus";
 
 interface Preview {
@@ -42,6 +49,21 @@ export default function BroadcastPage() {
   const [status, setStatus] = useState("");
   const [statusAlert, setStatusAlert] = useState(false);
   const [sending, setSending] = useState(false);
+  const [mode, setMode] = useState<"now" | "schedule">("now");
+  const [scheduleAt, setScheduleAt] = useState("");
+  const [cancelError, setCancelError] = useState("");
+
+  async function cancelSchedule(b: Broadcast) {
+    if (!confirm(cancelConfirmText(b.name, b.scheduled_at))) return;
+    setCancelError("");
+    try {
+      await api<Broadcast>(`/broadcasts/${b.id}/cancel`, "POST");
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : String(err)); // e.g. 409: shown as the server wrote it
+    } finally {
+      reloadHistory(); // success or not, the table must show what the server now has
+    }
+  }
 
   useEffect(() => {
     api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
@@ -126,12 +148,23 @@ export default function BroadcastPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             if (sending) return; // a second press while the first is running would send the same broadcast twice
-            if (!confirm(`確定推播給 ${preview?.total ?? 0} 人？送出後無法收回。`)) return;
-            setStatus("推播中…");
+            let scheduledIso: string | null = null;
+            if (mode === "schedule") {
+              scheduledIso = scheduleToIso(scheduleAt);
+              if (scheduledIso === null || scheduleIsPast(scheduleAt)) {
+                setStatus(scheduledIso === null ? SCHEDULE_EMPTY_TEXT : SCHEDULE_PAST_TEXT);
+                setStatusAlert(true);
+                return;
+              }
+              if (!confirm(scheduleConfirmText(localTime(scheduledIso), preview?.total ?? 0))) return;
+            } else if (!confirm(`確定推播給 ${preview?.total ?? 0} 人？送出後無法收回。`)) return;
+            setStatus(mode === "schedule" ? "排程中…" : "推播中…");
             setStatusAlert(false);
             setSending(true);
             try {
-              const bc = await api<Broadcast>(`/bots/${bot.id}/broadcasts`, "POST", { name, conditions, text, image_url: imageUrl });
+              const bc = await api<Broadcast>(`/bots/${bot.id}/broadcasts`, "POST", {
+                name, conditions, text, image_url: imageUrl, ...(scheduledIso ? { scheduled_at: scheduledIso } : {}),
+              });
               const result = broadcastResult(bc);
               setStatus(result.text);
               setStatusAlert(result.alert);
@@ -153,11 +186,18 @@ export default function BroadcastPage() {
           }}
         >
           <h2>2. 訊息內容</h2>
+          <div className="row" role="radiogroup" aria-label="送出時間">
+            <label className="row"><input type="radio" name="send-mode" checked={mode === "now"} onChange={() => setMode("now")} style={{ width: "auto" }} />立即推播</label>
+            <label className="row"><input type="radio" name="send-mode" checked={mode === "schedule"} onChange={() => setMode("schedule")} style={{ width: "auto" }} />排程推播</label>
+          </div>
+          {mode === "schedule" && (
+            <label className="field"><span>排程時間（你的本地時間）</span><input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} required /></label>
+          )}
           <label className="field"><span>推播名稱（內部用）</span><input value={name} onChange={(e) => setName(e.target.value)} required /></label>
           <label className="field"><span>文字</span><textarea value={text} onChange={(e) => setText(e.target.value)} required /></label>
           <label className="field"><span>圖片網址（選填）</span><input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} /></label>
           <p className="muted small">LINE 推播會使用官方帳號的訊息額度；分得越細，用量越少。</p>
-          <button className="btn primary" disabled={!preview?.total || sending}>立即推播</button>
+          <button className="btn primary" disabled={!preview?.total || sending}>{mode === "schedule" ? "排程推播" : "立即推播"}</button>
           {preview?.total === 0 && <p className="error small">{NO_AUDIENCE_HINT}</p>}
           {status && <p className={statusAlert ? "error" : undefined} style={{ whiteSpace: "pre-line" }}>{status}</p>}
         </form>
@@ -166,8 +206,9 @@ export default function BroadcastPage() {
         <h2>推播紀錄</h2>
         <p className="muted small">{MISSED_HINT}</p>
         {historyError && <p className="error small">推播紀錄讀取失敗：{historyError}（表格可能不是最新）</p>}
+        {cancelError && <p className="error small" style={{ whiteSpace: "pre-line" }}>取消排程失敗：{cancelError}</p>}
         <table>
-          <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th><th>說明</th></tr></thead>
+          <thead><tr><th>名稱</th><th>條件</th><th>人數</th><th>狀態</th><th>時間</th><th>說明</th><th>操作</th></tr></thead>
           <tbody>
             {history?.map((b) => (
               <tr key={b.id}>
@@ -177,6 +218,7 @@ export default function BroadcastPage() {
                 <td>{broadcastNeedsAttention(b.status) ? <span className="error">{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
                 <td className="muted">{broadcastTime(b) && new Date(broadcastTime(b)).toLocaleString()}</td>
                 <td className="small muted" style={{ whiteSpace: "pre-line" }}>{broadcastErrorText(b)}</td>
+                <td>{b.status === "scheduled" && <button className="btn small" onClick={() => cancelSchedule(b)}>取消排程</button>}</td>
               </tr>
             ))}
           </tbody>
