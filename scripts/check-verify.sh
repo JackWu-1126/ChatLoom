@@ -79,6 +79,13 @@ while IFS='|' read -r name file expr <&3; do
   NAMES+=("$name"); FILES+=("$file"); EXPRS+=("$expr"); EXPECTS+=("$expect")
 done 3<"$MUTATIONS"
 TOTAL=${#NAMES[@]}
+# 名稱是接續進度的鍵，也是回報的名字：重複就拒絕（否則第二項可能被當成「已完成」而沒執行）。
+DUPES="$(printf '%s\n' "${NAMES[@]+"${NAMES[@]}"}" | LC_ALL=C sort | uniq -d)"
+if [ -n "$DUPES" ]; then
+  echo "FAIL: duplicate mutation name(s) in $MUTATIONS:"
+  printf '  %s\n' "$DUPES"
+  exit 1
+fi
 if [ "$TOTAL" -eq 0 ]; then
   echo "FAIL: no mutations listed in $MUTATIONS"
   exit 1
@@ -108,7 +115,8 @@ tree_files() { # NUL-separated
 # 會影響偵測的檔案：測試、冒煙測試、驗證腳本、測試／建置設定。快速模式沒有項目能檢查這些改動本身。
 is_risky() {
   case "$1" in
-    backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|backend/requirements*.txt|.githooks/*) return 0 ;;
+    backend/tests/*|frontend/e2e/*|scripts/*|backend/conftest.py|backend/pytest.ini|backend/pyproject.toml|backend/setup.cfg|backend/tox.ini|backend/requirements*.txt|.githooks/*) return 0 ;;
+    pytest.ini|tox.ini|setup.cfg|pyproject.toml|conftest.py) return 0 ;;
     frontend/tsconfig*|frontend/package.json|frontend/package-lock.json|frontend/vite.config*|frontend/playwright.config*) return 0 ;;
   esac
   return 1
@@ -122,7 +130,8 @@ if [ "$QUICK" = 1 ]; then
   fi
   BASE_SHA="$(git rev-parse --verify -q "$BASE_REF^{commit}")" || { echo "FAIL: unknown base: $BASE_REF"; exit 1; }
   CHANGED=()
-  while IFS= read -r f; do [ -n "$f" ] && CHANGED+=("$f"); done < <( { git diff --no-renames --name-only "$BASE_SHA" --; git ls-files -o --exclude-standard; } | LC_ALL=C sort -u )
+  # -z：檔名不經過 quotepath 轉成八進位（中文檔名才對得到目標和 is_risky）
+  while IFS= read -r -d '' f; do [ -n "$f" ] && CHANGED+=("$f"); done < <( { git diff --no-renames --name-only -z "$BASE_SHA" --; git ls-files -o --exclude-standard -z; } | LC_ALL=C sort -z -u )
   echo "quick mode: base ${BASE_SHA:0:12}, ${#CHANGED[@]} changed file(s)"
 
   for f in "${CHANGED[@]}"; do
@@ -237,8 +246,15 @@ env_error() { # message
   exit 2
 }
 # 判斷不出是 caught 還是環境問題（verify.sh 失敗卻沒印 FAIL）：照實說，不假裝是環境問題。
-env_error_nofail() { # item name
+# 把失敗的 log 留一份在狀態目錄（固定一個檔，每次覆蓋）；$WORK 還是整個刪掉。
+save_failure_log() { # logfile; prints the path
+  mkdir -p "$STATE_DIR" 2>/dev/null
+  cp -f "$1" "$STATE_DIR/last-failure.log" 2>/dev/null && echo "$STATE_DIR/last-failure.log"
+}
+env_error_nofail() { # item name, logfile
+  local kept; kept="$(save_failure_log "$2")"
   echo "ENV ERROR: while running \"$1\": verify.sh 失敗但沒有 FAIL 行：可能是這項其實被抓到（某個檢查失敗時沒印 FAIL），也可能是環境問題。請查看 log 再決定。"
+  [ -n "$kept" ] && echo "log: $kept"
   echo "Completed results are saved; to retry this item run: bash scripts/check-verify.sh --resume"
   echo "ENV ERROR"
   exit 2
@@ -348,7 +364,7 @@ with_nm() {
   mv "$NM" "$WORK/p/frontend/node_modules" || env_error "cannot move node_modules into the copy"
 }
 
-clear_tmp() { rm_in_work "$TMPROOT" && mkdir -p "$TMPROOT"; }
+clear_tmp() { rm_in_work "$TMPROOT" || exit 1; mkdir -p "$TMPROOT"; }
 
 # ---------------------------------------------------------------- 起跑前檢查
 SRC_NM="$VERIFY_SOURCE_ROOT/frontend/node_modules"
@@ -387,7 +403,7 @@ START=$SECONDS
 (cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/baseline.log" 2>&1
 bstatus=$?
 if [ "$bstatus" -ne 0 ]; then
-  tail -n 20 "$WORK/baseline.log"
+  tail -n 20 "$WORK/baseline.log"; echo "full log: $(save_failure_log "$WORK/baseline.log")"
   # 沒改過的副本都過不了：先看是不是環境問題（保留 verify.sh 的真實結束碼）。
   if reason="$(env_reason "$bstatus" "$WORK/baseline.log")" && [ "$reason" != NOFAIL ]; then
     env_error "baseline failed: $reason"
@@ -398,13 +414,13 @@ if [ "$bstatus" -ne 0 ]; then
 fi
 # The baseline must really have run the browser smoke tests, not skipped them.
 if ! grep -q '^smoke results ok: ' "$WORK/baseline.log"; then
-  tail -n 20 "$WORK/baseline.log"
+  tail -n 20 "$WORK/baseline.log"; echo "full log: $(save_failure_log "$WORK/baseline.log")"
   echo "FAIL: baseline passed but the smoke tests did not run"
   exit 1
 fi
 # A full run must end with PASS (a partial run ends with PARTIAL and also exits 0).
 if [ "$(tail -n 1 "$WORK/baseline.log")" != "PASS" ]; then
-  tail -n 20 "$WORK/baseline.log"
+  tail -n 20 "$WORK/baseline.log"; echo "full log: $(save_failure_log "$WORK/baseline.log")"
   echo "FAIL: verify.sh does not pass on an unmodified copy (last line is not PASS)"
   exit 1
 fi
@@ -422,7 +438,8 @@ RUN_START=$SECONDS
 for i in "${ORDER[@]}"; do
   name="${NAMES[$i]}"; file="${FILES[$i]}"; expr="${EXPRS[$i]}"; expect="${EXPECTS[$i]}"
 
-  prev="$(done_status "$name")"
+  prev=""
+  [ "$RESUME" = 1 ] && prev="$(done_status "$name")" # 沒帶 --resume 不沿用任何舊結果
   if [ -n "$prev" ]; then
     skipped=$((skipped + 1))
     case "$prev" in caught) caught=$((caught + 1)) ;; *) missed=$((missed + 1)) ;; esac
@@ -444,7 +461,8 @@ for i in "${ORDER[@]}"; do
   fi
   LAST_FILE="$file"
   sed "$expr" "$target" >"$target.new" && mv "$target.new" "$target"
-  if cmp -s "$file" "$target"; then
+  # 比較時忽略行尾（工作目錄是 CRLF，sed 轉成 LF 後 cmp 會誤以為有改）
+  if cmp -s <(tr -d '\r' <"$file") <(tr -d '\r' <"$target"); then
     echo "NOT APPLIED: $name (sed changed nothing)"
     missed=$((missed + 1)); printf '%s\t%s\n' "$name" "not-applied" >>"$RESULTS"
     continue
@@ -463,7 +481,7 @@ for i in "${ORDER[@]}"; do
   release_nm
   if [ "$status" -ne 0 ] && reason="$(env_reason "$status" "$WORK/run.log")"; then
     tail -n 8 "$WORK/run.log" | sed 's/^/    /'
-    if [ "$reason" = NOFAIL ]; then env_error_nofail "$name"; fi
+    if [ "$reason" = NOFAIL ]; then env_error_nofail "$name" "$WORK/run.log"; fi
     env_error "while running \"$name\": $reason"
   fi
   if [ "$status" -eq 0 ]; then

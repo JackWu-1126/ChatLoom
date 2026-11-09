@@ -5,6 +5,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REAL="$HERE/check-verify.sh"
 ROOT="$(mktemp -d)"
+ROOT="$(cd "$ROOT" && pwd)" # POSIX form even when TMPDIR is C:/... (PATH entries below must not contain a drive colon)
 trap 'rm -rf "$ROOT"' EXIT
 fails=0
 
@@ -26,6 +27,11 @@ make_stub() {
     cp "$REAL" scripts/check-verify.sh
     echo dep >frontend/node_modules/x.txt; echo k >frontend/keep.txt; echo node_modules/ >.gitignore
     echo ok >a.txt; echo ok >b.txt; echo ok >c.txt; echo ok >d.txt
+    mkdir -p backend/tests frontend/e2e .githooks
+    for f in backend/tests/t.py "backend/tests/測試.py" frontend/e2e/s.ts scripts/other.sh backend/conftest.py backend/pytest.ini backend/pyproject.toml \
+             backend/setup.cfg backend/tox.ini backend/requirements.txt .githooks/pre-push pytest.ini tox.ini setup.cfg pyproject.toml conftest.py; do
+      echo x >"$f"
+    done
     cat >scripts/verify.sh <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "$0")/.."
@@ -36,8 +42,10 @@ if grep -q ENVX b.txt && [ -n "${STUB_ENV:-}" ]; then echo "bash: fork: retry: R
 if grep -q ENVX b.txt && [ -n "${STUB_KILL:-}" ]; then kill -9 $$; fi
 if grep -q ENVX b.txt && [ -n "${STUB_NOFAIL:-}" ]; then exit 1; fi
 if grep -q ENVX b.txt && [ -n "${STUB_MSG:-}" ]; then echo "$STUB_MSG"; echo "FAIL: backend tests"; exit 1; fi
+[ -n "${STUB_RMMARK:-}" ] && rm -f ../.check-verify-work
 if grep -q SLOW c.txt; then sleep "${STUB_SLEEP:-2}"; fi
 if grep -Eq "BAD|ENVX" a.txt b.txt c.txt; then echo "FAIL: backend tests"; exit 1; fi
+if [ -n "${STUB_BASEFAIL:-}" ]; then echo "FAIL: backend tests (baseline)"; exit 1; fi
 if [ -n "${STUB_BASEKILL:-}" ]; then echo "FAIL: backend tests"; kill -9 $$; fi
 echo "smoke results ok: 6 of 6"
 [ -n "${STUB_BASESLEEP:-}" ] && sleep "$STUB_BASESLEEP"
@@ -46,6 +54,7 @@ EOF
     {
       echo "#spot: m1 bad a"
       echo "m1 bad a|a.txt|s/ok/BAD/"
+      [ "$extra" = 2 ] && echo "m4 not caught d|d.txt|s/ok/fine/"
       echo "m2 env b|b.txt|s/ok/ENVX/"
       echo "m3 slow c|c.txt|s/ok/SLOW BAD/"
       [ "$extra" = 1 ] && echo "m4 not caught d|d.txt|s/ok/fine/"
@@ -253,6 +262,73 @@ S="$ROOT/s7f"; make_stub "$S"
 (cd "$S" && git mv b.txt b2.txt) >/dev/null 2>&1
 run "$S" "$ROOT/7k.log" --quick --list
 check "the item targeting the old path is selected" "$(grep -q 'm2 env b.*targets changed file b.txt' "$ROOT/7k.log"; echo $?)"
+
+echo "8. duplicate names are refused; a fresh start never reuses old results"
+S="$ROOT/s8"; make_stub "$S"
+echo 'm1 bad a|b.txt|s/ok/fine/' >>"$S/scripts/mutations.txt"
+run "$S" "$ROOT/8a.log"; st=$?
+check "duplicate name: exit 1, FAIL, names the duplicate, nothing run" "$([ $st = 1 ] && grep -q 'duplicate mutation name' "$ROOT/8a.log" && grep -q 'm1 bad a' "$ROOT/8a.log" && ! grep -q '^baseline' "$ROOT/8a.log" && ! lastis PASS "$ROOT/8a.log"; echo $?)"
+S="$ROOT/s8b"; make_stub "$S"; STUB_ENV=1 run "$S" "$ROOT/8b1.log" >/dev/null
+run "$S" "$ROOT/8b2.log"; st=$?
+check "fresh run after an ENV ERROR: nothing is 'already done', m1 runs again, PASS" "$([ $st = 0 ] && ! grep -q '^already done' "$ROOT/8b2.log" && grep -q '^caught.*m1 bad a' "$ROOT/8b2.log" && lastis PASS "$ROOT/8b2.log"; echo $?)"
+
+echo "9. resume: the fingerprint covers the mode and HEAD; saved misses stay misses"
+S="$ROOT/s9a"; make_stub "$S"; echo changed >>"$S/b.txt"
+STUB_ENV=1 run "$S" "$ROOT/9a1.log" --quick >/dev/null
+run "$S" "$ROOT/9a2.log" --resume; check "quick run cannot be resumed as a full run" "$([ $? = 1 ] && grep -q 'refusing to resume' "$ROOT/9a2.log"; echo $?)"
+run "$S" "$ROOT/9a3.log" --quick --allow-unmapped --resume; check "quick run cannot be resumed with another --allow-unmapped" "$([ $? = 1 ] && grep -q 'refusing to resume' "$ROOT/9a3.log"; echo $?)"
+run "$S" "$ROOT/9a4.log" --quick --resume; check "the same quick arguments do resume" "$([ $? = 0 ] && grep -q 'already done' "$ROOT/9a4.log"; echo $?)"
+S="$ROOT/s9b"; make_stub "$S"; STUB_ENV=1 run "$S" "$ROOT/9b1.log" >/dev/null
+(cd "$S" && git commit -q --allow-empty -m other) >/dev/null 2>&1
+run "$S" "$ROOT/9b2.log" --resume; check "a new commit (same files) refuses to resume" "$([ $? = 1 ] && grep -q 'refusing to resume' "$ROOT/9b2.log"; echo $?)"
+S="$ROOT/s9c"; make_stub "$S" 2; STUB_ENV=1 run "$S" "$ROOT/9c1.log" >/dev/null
+check "the miss is saved before the ENV ERROR" "$(grep -q '^m4 not caught d.missed' "$(state_dir "$S")/results"; echo $?)"
+run "$S" "$ROOT/9c2.log" --resume; st=$?
+check "resumed run still fails on the saved miss (exit 1, FAIL, not PASS)" "$([ $st = 1 ] && grep -q 'already done (missed): m4' "$ROOT/9c2.log" && lastis FAIL "$ROOT/9c2.log"; echo $?)"
+
+echo "10. quick mode refuses every kind of detection-relevant file (tracked, untracked, non-ASCII name)"
+S="$ROOT/s10"; make_stub "$S"
+for f in backend/tests/t.py "backend/tests/測試.py" frontend/e2e/s.ts scripts/other.sh backend/conftest.py backend/pytest.ini backend/pyproject.toml \
+         backend/setup.cfg backend/tox.ini backend/requirements.txt .githooks/pre-push pytest.ini tox.ini setup.cfg pyproject.toml conftest.py; do
+  cp -p "$S/$f" "$ROOT/10.bak"; echo changed >>"$S/$f"
+  run "$S" "$ROOT/10.log" --quick --list; st=$?
+  check "refused: $f" "$([ $st = 1 ] && grep -q 'QUICK MODE REFUSED' "$ROOT/10.log" && grep -qF "$f" "$ROOT/10.log"; echo $?)"
+  cp -p "$ROOT/10.bak" "$S/$f"
+done
+echo x >"$S/backend/tests/new_untracked.py"
+run "$S" "$ROOT/10u.log" --quick --list; st=$?
+check "refused: a new untracked test file" "$([ $st = 1 ] && grep -qF 'backend/tests/new_untracked.py' "$ROOT/10u.log"; echo $?)"
+rm -f "$S/backend/tests/new_untracked.py"
+echo x >"$S/新檔案.txt"
+run "$S" "$ROOT/10v.log" --quick --list; st=$?
+check "an untracked non-test file with a non-ASCII name is listed by its real name, not octal" "$([ $st = 0 ] && grep -qF '新檔案.txt' "$ROOT/10v.log"; echo $?)"
+rm -f "$S/新檔案.txt"
+
+echo "11. deletion guard: a missing marker file stops the run before anything is deleted"
+S="$ROOT/s11"; make_stub "$S"
+STUB_RMMARK=1 run "$S" "$ROOT/11.log"; st=$?
+check "exit 1 and says it refuses to delete" "$([ $st = 1 ] && grep -q 'refusing to delete' "$ROOT/11.log" && ! lastis PASS "$ROOT/11.log"; echo $?)"
+check "the work directory was left alone (still there with its files)" "$([ "$(ls -A "$S/.t" | wc -l | tr -d ' ')" = 1 ] && [ -d "$S/.t/$(ls -A "$S/.t" | head -n 1)/p" ]; echo $?)"
+rm -rf "$S/.t"
+
+echo "12. the failing log is kept in the state directory when it is needed to decide"
+S="$ROOT/s12"; make_stub "$S"
+STUB_NOFAIL=1 run "$S" "$ROOT/12a.log"
+kept="$(sed -n 's/^log: //p' "$ROOT/12a.log" | head -n 1)"
+check "no-FAIL-line ENV ERROR prints the log path and the file exists" "$([ -n "$kept" ] && [ -f "$kept" ] && case "$kept" in */check-verify/last-failure.log) true;; *) false;; esac; echo $?)"
+S="$ROOT/s12b"; make_stub "$S"
+STUB_BASEFAIL=1 run "$S" "$ROOT/12b.log"; st=$?
+kept="$(sed -n 's/^full log: //p' "$ROOT/12b.log" | head -n 1)"
+check "baseline failure: exit 1, prints the path, file holds the baseline output" "$([ $st = 1 ] && [ -f "$kept" ] && grep -q 'FAIL: backend tests (baseline)' "$kept"; echo $?)"
+
+echo "13. CRLF files: a sed that matches nothing is NOT APPLIED, one that matches runs normally"
+S="$ROOT/s13"; make_stub "$S"
+printf 'ok\r\n' >"$S/a.txt"
+echo 'm5 crlf no match|a.txt|s/zzz/yyy/' >>"$S/scripts/mutations.txt"
+run "$S" "$ROOT/13.log"; st=$?
+check "the non-matching item is NOT APPLIED (not MISSED)" "$(grep -q '^NOT APPLIED: m5 crlf no match' "$ROOT/13.log" && ! grep -q 'MISSED: m5' "$ROOT/13.log"; echo $?)"
+check "the matching item on the same CRLF file is caught" "$(grep -q '^caught.*m1 bad a' "$ROOT/13.log"; echo $?)"
+check "exit 1 and last line FAIL" "$([ $st = 1 ] && lastis FAIL "$ROOT/13.log"; echo $?)"
 
 if [ "$fails" -gt 0 ]; then
   echo "FAIL: $fails check(s) failed"
