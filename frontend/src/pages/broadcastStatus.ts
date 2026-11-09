@@ -38,6 +38,27 @@ export function broadcastNoAudienceText(message: string): string {
   return `沒有推播：${message}`;
 }
 
+// The audience became 0 between the server's check and the send: the server writes a failed row that says nothing was sent
+// (NO_AUDIENCE_NOW_NOTE / NO_AUDIENCE_NOTE in backend/app/broadcasts.py; matched by their first words). Nobody received it,
+// so the "may already have reached someone, do not resend" warning of a normal failure would be wrong.
+const NOTHING_SENT_PREFIXES = ["傳送前受眾變成 0 人", "排程時間到時受眾是 0 人"];
+function sentToNobody(b: Pick<Broadcast, "status" | "sent_count" | "error">): boolean {
+  return b.status === "failed" && b.sent_count === 0 && NOTHING_SENT_PREFIXES.some((p) => b.error.startsWith(p));
+}
+
+// The error text of a history row. A missed row names its scheduled time inside the text: new rows carry an ISO time with an
+// offset (2026-03-11T00:00:00+00:00) and rows written before that carry "2026-03-11 00:00 UTC". Both are UTC, and the time column
+// shows local time, so both are rewritten in local time, in the same format as the column. Other statuses are left alone.
+const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
+const OLD_UTC_TIME = /(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/g;
+export function broadcastErrorText(b: Pick<Broadcast, "status" | "error">): string {
+  if (b.status !== "missed") return b.error;
+  const local = (d: Date, raw: string) => (Number.isNaN(d.getTime()) ? raw : d.toLocaleString());
+  return b.error
+    .replace(ISO_TIME, (m) => local(new Date(m), m))
+    .replace(OLD_UTC_TIME, (m, day, time) => local(new Date(`${day}T${time}:00Z`), m));
+}
+
 export const NO_AUDIENCE_HINT = "目前的篩選結果是 0 人，沒有人可以推播。請調整左邊的條件。";
 
 // The people column. While a send runs the number is still growing, and after an interruption it is only the people known
@@ -56,6 +77,7 @@ export function broadcastResult(b: Pick<Broadcast, "status" | "sent_count" | "er
   if (b.status === "partial") {
     return { text: `部分送達：${b.sent_count} 人已收到，其餘人未送達或結果不明。可能已有人收到，請不要直接重送。${detail}`, alert: true };
   }
+  if (sentToNobody(b)) return { text: `沒有推播：${b.error}`, alert: true };
   if (b.status === "failed") {
     return { text: `推播失敗：${b.sent_count} 人確定收到。可能已有人收到，請不要直接重送。${detail}`, alert: true };
   }

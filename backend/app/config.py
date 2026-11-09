@@ -31,19 +31,25 @@ SCHEDULER_INTERVAL = int(os.environ.get("CHATLOOM_SCHEDULER_INTERVAL", "15"))
 # Valid: a finite number > 0 and <= 87600 (10 years). 0 does NOT mean "no limit": the scheduler runs every few seconds, so
 # nearly every broadcast is a little late and a limit of 0 would turn all of them into "missed"; a negative value does
 # the same to broadcasts that are not due yet. The maximum keeps `now - timedelta(hours=...)` far from OverflowError
-# (datetime.min is about 2000 years back) while being longer than any sensible outage. An invalid value stops startup.
+# (datetime.min is about 2000 years back) while being longer than any sensible outage. The minimum (1 minute) is longer than
+# the scheduler's interval, so a tiny positive value such as 1e-9 cannot silently turn nearly every broadcast into "missed".
+# An invalid value stops startup.
 BROADCAST_MAX_LATE_HOURS_MAX = 87600.0
+BROADCAST_MAX_LATE_HOURS_MIN = 1 / 60  # 1 minute
 
 
 def _max_late_hours() -> float:
     name = "CHATLOOM_BROADCAST_MAX_LATE_HOURS"
     raw = os.environ.get(name, "24")
-    rule = f"must be a finite number greater than 0 and at most {BROADCAST_MAX_LATE_HOURS_MAX:g} (hours; 0 does not disable the limit)"
+    rule = (
+        f"must be a finite number of hours greater than 0, from 1 minute ({BROADCAST_MAX_LATE_HOURS_MIN:g} hours) "
+        f"to {BROADCAST_MAX_LATE_HOURS_MAX:g} (0 does not disable the limit)"
+    )
     try:
         value = float(raw)
     except ValueError:
         raise ValueError(f"{name}={raw!r} is not a number; it {rule}") from None
-    if not (0 < value <= BROADCAST_MAX_LATE_HOURS_MAX):  # also rejects nan, and inf (above the maximum)
+    if not (BROADCAST_MAX_LATE_HOURS_MIN <= value <= BROADCAST_MAX_LATE_HOURS_MAX):  # also rejects nan, 0, negatives, inf
         raise ValueError(f"{name}={raw!r} is out of range; it {rule}")
     return value
 

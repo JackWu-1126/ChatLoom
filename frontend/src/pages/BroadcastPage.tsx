@@ -13,6 +13,7 @@ import {
   broadcastResult,
   broadcastStatusLabel,
   broadcastTime,
+  broadcastErrorText,
   isNoAudienceError,
 } from "./broadcastStatus";
 
@@ -175,7 +176,7 @@ export default function BroadcastPage() {
                 <td>{broadcastCount(b)}</td>
                 <td>{broadcastNeedsAttention(b.status) ? <span className="error">{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
                 <td className="muted">{broadcastTime(b) && new Date(broadcastTime(b)).toLocaleString()}</td>
-                <td className="small muted" style={{ whiteSpace: "pre-line" }}>{b.error}</td>
+                <td className="small muted" style={{ whiteSpace: "pre-line" }}>{broadcastErrorText(b)}</td>
               </tr>
             ))}
           </tbody>

@@ -39,6 +39,8 @@ BROADCASTS = [
     ("B-interrupted-zero", "interrupted", None, "2026-03-09T00:00:00", "傳送途中中斷：seed note"),
     # Too late when the scheduler got to it: not sent, red, and the time column shows the scheduled time.
     ("B-missed", "missed", None, "2026-03-11T00:00:00", "排程時間 2026-03-11 00:00 UTC 已過超過 24 小時（上限），沒有送出。"),
+    # The same, written by the current code: the time in the text is ISO with an offset. The page shows both in local time.
+    ("B-missed-iso", "missed", None, "2026-03-12T01:02:03", "排程時間 2026-03-12T01:02:03+00:00 已過超過 24 小時（上限），沒有送出。"),
     ("B-cancelled", "cancelled", None, "2026-12-01T00:00:00", ""),
     ("B-draft", "draft", None, None, ""),
     ("B-unknown", "paused-by-someone", None, None, ""),

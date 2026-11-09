@@ -26,7 +26,7 @@ An empty audience is refused up front (admin API); a scheduled one that has beco
 """
 
 import logging
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Any
 
 from sqlalchemy import case, func, literal, select, update
@@ -60,6 +60,8 @@ INTERRUPTED_NOTE = (
 )
 NO_AUDIENCE_DETAIL = "受眾是 0 人，沒有人可以推播。請調整篩選條件後再試；沒有建立任何推播紀錄。"  # the frontend matches its start
 NO_AUDIENCE_NOTE = "排程時間到時受眾是 0 人（沒有符合條件的用戶），沒有送出任何訊息。不會自動重送；需要的話請調整條件後重新建立。"
+NO_AUDIENCE_NOW_NOTE = "傳送前受眾變成 0 人（沒有符合條件的用戶），沒有送出任何訊息。不會自動重送；需要的話請調整條件後重新建立。"
+# {when} is an ISO time with a UTC offset: the page shows it in the viewer's local time (frontend broadcastErrorText).
 MISSED_NOTE = (
     "排程時間 {when} 已過超過 {limit} 小時（上限），排程器才處理到（可能是服務當時沒有運作），為避免突然送出過期的推播，沒有送出。"
     "不會自動重送，也不能取消；需要的話請重新建立。"
@@ -93,10 +95,13 @@ def deliver_broadcast(db: Session, bot: Bot, bc: Broadcast) -> None:
     contacts, _ = select_audience(db, bc.bot_id, bc.conditions)
     if not contacts:  # emptied between scheduling and sending: nothing goes out and it must not read as "sent 0 people"
         now = utcnow()
+        # A scheduled row went from "scheduled" to here; an immediate one has no scheduled_at (the audience emptied in the
+        # moment between the admin API's check and this send), and the note must not claim a schedule that never existed.
+        note = NO_AUDIENCE_NOTE if bc.scheduled_at is not None else NO_AUDIENCE_NOW_NOTE
         db.execute(
             update(Broadcast)
             .where(Broadcast.id == bid, Broadcast.status == "sending")
-            .values(status="failed", sent_count=0, error=NO_AUDIENCE_NOTE, sent_at=now, progress_at=now)
+            .values(status="failed", sent_count=0, error=note, sent_at=now, progress_at=now)
         )
         db.commit()
         return
@@ -258,7 +263,7 @@ def mark_interrupted(db: Session, now=None, after: timedelta | None = None) -> i
 
 
 def _format_when(when) -> str:
-    return when.strftime("%Y-%m-%d %H:%M UTC")
+    return when.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def claim_due(db: Session, bid: int, now) -> str | None:

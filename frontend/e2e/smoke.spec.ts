@@ -58,7 +58,10 @@ const ROWS: [string, string, string | null, string, string][] = [
   ["B-interrupted", "中斷，可能部分送達", "2026-03-09T10:11:12Z", "傳送途中中斷：seed note", "至少 5（實際人數不明）"],
   // progress_at wins over scheduled_at (2026-03-09T00:00:00Z); and 0 is never shown as a bare "0"
   ["B-interrupted-zero", "中斷，可能部分送達", "2026-03-10T11:12:13Z", "傳送途中中斷：seed note", "至少 0（實際人數不明）"],
-  ["B-missed", "已錯過", "2026-03-11T00:00:00Z", "排程時間 2026-03-11 00:00 UTC 已過超過 24 小時（上限），沒有送出。", "1"], // not sent, but red
+  // not sent, but red. The time inside the text is shown in local time, like the time column: {local:ISO} is replaced by the
+  // browser's own conversion below. "B-missed" is an old row ("2026-03-11 00:00 UTC", no seconds), "B-missed-iso" a new one.
+  ["B-missed", "已錯過", "2026-03-11T00:00:00Z", "排程時間 {local:2026-03-11T00:00:00Z} 已過超過 24 小時（上限），沒有送出。", "1"],
+  ["B-missed-iso", "已錯過", "2026-03-12T01:02:03Z", "排程時間 {local:2026-03-12T01:02:03Z} 已過超過 24 小時（上限），沒有送出。", "1"],
   ["B-cancelled", "已取消", "2026-12-01T00:00:00Z", "", "1"],
   ["B-draft", "草稿", null, "", "1"],
   ["B-unknown", "paused-by-someone", null, "", "1"], // an unknown status is shown as it is, never as "failed"
@@ -66,7 +69,7 @@ const ROWS: [string, string, string | null, string, string][] = [
 // failed, partial, interrupted and missed all need attention, so their status text is red (the same --danger). Red is NOT a
 // normal color: it is allowed only on these rows, and the allow-list below still applies to every other row (including the
 // error text column, which is --muted on every row). missed was not sent, but nothing will ever send it: a person must act.
-const RED_ROWS = ["B-failed", "B-partial", "B-interrupted", "B-interrupted-zero", "B-missed"];
+const RED_ROWS = ["B-failed", "B-partial", "B-interrupted", "B-interrupted-zero", "B-missed", "B-missed-iso"];
 
 test("broadcast history shows each status, red only for failed, partial, interrupted and missed, the error text, the count and the right time", async ({ page }) => {
   await signIn(page);
@@ -76,7 +79,11 @@ test("broadcast history shows each status, red only for failed, partial, interru
   // The missed status is explained on the screen itself, not only in the per-row error text.
   await expect(page.getByText("「已錯過」的推播沒有送出，也不會自動補送、不能取消；需要的話請重新建立。")).toBeVisible();
 
-  for (const [name, label, iso, error, count] of ROWS) {
+  const localOf = (s: string) => page.evaluate((v) => new Date(v).toLocaleString(), s);
+  for (const [name, label, iso, rawError, count] of ROWS) {
+    let error = rawError;
+    for (const m of rawError.matchAll(/\{local:([^}]+)\}/g)) error = error.replace(m[0], await localOf(m[1]));
+    expect(error.includes("UTC") || error.includes("+00:00"), `${name} expected text has no UTC time`).toBe(false);
     const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
     const cells = row.getByRole("cell");
     await expect(cells.nth(3), `${name} status text`).toHaveText(label);
@@ -122,6 +129,8 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
     { status: "partial", sent_count: 2, error: "Messenger/Instagram 1 人未送達：outside window" },
     { status: "failed", sent_count: 0, error: "LINE /v2/bot/message/multicast 連線失敗（ReadTimeout），結果不明，可能已送達" },
     { status: "interrupted", sent_count: 0, error: "傳送途中中斷（行程可能被關閉或當機）" },
+    // The audience became 0 after the server's check and before the send: nobody received anything.
+    { status: "failed", sent_count: 0, error: "傳送前受眾變成 0 人（沒有符合條件的用戶），沒有送出任何訊息。不會自動重送；需要的話請調整條件後重新建立。" },
   ];
   let calls = 0;
   let open: () => void = () => {};
@@ -176,6 +185,15 @@ test("broadcast send result tells sent, partial and failed apart, warns against 
   await expect(interrupted).toContainText("可能已有更多人收到");
   await expect(interrupted).toContainText("不要直接重送");
   expect(await colorOf(/傳送中斷：至少 0 人確定收到/), "interrupted result is red").toBe(DANGER);
+
+  // Failed because the audience emptied just before the send: nothing went out, so no "may have reached someone" warning.
+  await send.click();
+  const nobody = page.getByText(/沒有推播：傳送前受眾變成 0 人/);
+  await expect(nobody).toBeVisible();
+  await expect(nobody).toContainText("沒有送出任何訊息");
+  await expect(nobody).not.toContainText("可能已有人收到");
+  await expect(nobody).not.toContainText("不要直接重送");
+  expect(await colorOf(/沒有推播：傳送前受眾變成 0 人/), "nothing-sent result is red").toBe(DANGER);
 
   // The request itself fails: the broadcast may or may not have gone out, so the warning must show here as well, and the
   // history is reloaded (the table is not refreshed by the page). "sent-then-abort" really reaches the throwaway backend and

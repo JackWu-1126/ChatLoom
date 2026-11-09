@@ -7,7 +7,8 @@ import logging
 import os
 import subprocess
 import sys
-from datetime import timedelta
+import importlib
+from datetime import timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -72,7 +73,9 @@ def test_missed_error_says_why_with_the_time_and_the_limit(client, multicasts):
     bc, when = scheduled(client)
     run(when + timedelta(days=3))
     error = get_bc(bc["id"]).error
-    assert when.strftime("%Y-%m-%d %H:%M UTC") in error  # the scheduled time
+    # the scheduled time, as an ISO time with its UTC offset and with seconds: the page converts it to local time
+    assert when.astimezone(timezone.utc).isoformat(timespec="seconds") in error
+    assert "UTC" not in error
     assert "24 小時" in error and "上限" in error  # the limit
     assert "沒有送出" in error and "重新建立" in error
 
@@ -350,3 +353,93 @@ def test_readme_documents_the_limit_with_default_range_and_no_zero():
     readme = Path(__file__).resolve().parents[2].joinpath("README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if line.startswith(f"| `{VAR}`"))
     assert "`24`" in row and "87600" in row and "大於 0" in row and "不能用 0 關閉" in row, row
+
+
+# ---- gap fixes: minimum limit, limits above 24 take effect, tests ignore the developer's environment, wording --------
+
+
+def test_limit_below_one_minute_is_refused_and_the_message_gives_the_range():
+    for value in (repr(1 / 60 - 1e-9), "0.0166", "1e-9", "5e-324"):
+        out = import_config(value)
+        assert out.returncode != 0 and "ValueError" in out.stderr and f"{VAR}={value!r}" in out.stderr, (value, out.stderr)
+        assert "1 minute" in out.stderr and "87600" in out.stderr and "greater than 0" in out.stderr, (value, out.stderr)
+        assert out.stdout.strip() == ""
+
+
+def test_limit_of_exactly_one_minute_is_accepted():
+    out = import_config(repr(1 / 60))
+    assert out.returncode == 0 and out.stdout.strip() == repr(1 / 60), out.stdout + out.stderr
+
+
+def reload_limit(value):
+    """Re-read the setting the way startup does (environment -> app.config -> app.broadcasts.MAX_LATE); None = unset."""
+    if value is None:
+        os.environ.pop(VAR, None)
+    else:
+        os.environ[VAR] = value
+    importlib.reload(config)
+    importlib.reload(broadcasts)
+
+
+def test_a_limit_above_24_hours_set_in_the_environment_reaches_the_scheduler(client, multicasts):
+    saved = os.environ.get(VAR)
+    try:
+        reload_limit("48")
+        assert broadcasts.MAX_LATE == timedelta(hours=48)
+        bc, when = scheduled(client)
+        assert run(when + timedelta(hours=30)) == 1  # 30 hours late: over the default 24, inside the 48 that was set
+        row = get_bc(bc["id"])
+        assert row.status == "sent" and multicasts == [["U1"]], row.error
+        bc2, when2 = scheduled(client)
+        assert run(when2 + timedelta(hours=48, seconds=1)) == 0  # and 48 is still a limit
+        assert get_bc(bc2["id"]).status == "missed"
+    finally:
+        reload_limit(saved)
+    assert broadcasts.MAX_LATE == LATE
+
+
+def test_pytest_ignores_a_limit_the_developer_set_in_the_shell():
+    """conftest drops the variable before the app is imported. Run the tests that assume the default in a child pytest whose
+    environment sets 48: they must still pass (without the cleanup, 5 of the broadcast tests fail)."""
+    here = Path(__file__).resolve()
+    env = {k: v for k, v in os.environ.items() if k not in ("CHATLOOM_TEST_DATABASE_URL", "CHATLOOM_DATABASE_URL")}
+    env[VAR] = "48"
+    env["PYTHONUTF8"] = "1"
+    ids = [
+        "test_default_limit_is_24_hours_and_comes_from_the_setting",
+        "test_missed_error_says_why_with_the_time_and_the_limit",
+        "test_missed_is_never_sent_later_by_run_due_or_the_scheduler",
+    ]
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *[f"{here}::{i}" for i in ids]],
+        cwd=here.parents[1], env=env, capture_output=True, text=True, encoding="utf-8", timeout=300,
+    )
+    assert out.returncode == 0 and f"{len(ids)} passed" in out.stdout, out.stdout[-2000:] + out.stderr[-1000:]
+
+
+def test_immediate_send_whose_audience_vanished_after_the_check_says_so_and_names_no_schedule(client, multicasts, monkeypatch):
+    """The admin check saw someone, then everybody was gone before the send. Nothing was sent: the record must not talk
+    about a scheduled time, and it is failed with 0 people."""
+    from app.routers import admin
+
+    bot = make_bot(client)
+    monkeypatch.setattr(admin, "select_audience", lambda *a, **k: ([object()], {}))  # the check passes
+    r = post(client, bot["id"])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "failed" and body["sent_count"] == 0 and multicasts == []
+    assert body["error"].startswith("傳送前受眾變成 0 人") and "沒有送出" in body["error"]
+    assert "排程" not in body["error"]
+    row = get_bc(body["id"])
+    assert row.error == body["error"] and row.scheduled_at is None
+
+
+def test_missed_note_has_the_scheduled_time_as_iso_with_offset_and_seconds(client, multicasts):
+    bc, when = scheduled(client)
+    when = when.replace(microsecond=0)
+    with SessionLocal() as db:
+        db.execute(Broadcast.__table__.update().where(Broadcast.id == bc["id"]).values(scheduled_at=when))
+        db.commit()
+    run(when + timedelta(days=3))
+    error = get_bc(bc["id"]).error
+    assert f"排程時間 {when.astimezone(timezone.utc).isoformat()} 已過" in error  # ends in +00:00, seconds kept

@@ -8,6 +8,9 @@ _tmp = tempfile.mkdtemp()
 os.environ["CHATLOOM_DATABASE_URL"] = os.environ.get("CHATLOOM_TEST_DATABASE_URL") or f"sqlite:///{os.path.join(_tmp, 'test.db')}"
 os.environ["CHATLOOM_ADMIN_TOKEN"] = "test-token"
 os.environ["CHATLOOM_SCHEDULER_INTERVAL"] = "0"
+# The tests assume the default limit for late broadcasts (24 hours); a value the developer set in the shell must not leak in.
+# A test that needs another value sets it itself.
+os.environ.pop("CHATLOOM_BROADCAST_MAX_LATE_HOURS", None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
