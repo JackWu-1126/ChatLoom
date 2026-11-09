@@ -50,7 +50,7 @@
 - 冒煙測試第 5 條會在暫存資料庫建立推播，要排在歷史表列數測試之後。
 
 ## 驗證
-改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 6 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 80 分鐘（145 項），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
+改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 6 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 60 分鐘（145 項），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。`bash scripts/check-verify.sh --quick --base master` 只跑和改動檔案相關的項目，加上 `#spot:` 抽查項目，約 15–20 分鐘；最後一行是 `PARTIAL`，不算通過。改到測試、`frontend/e2e/`、`scripts/` 或測試、建置設定時，快速模式會拒絕。資源不足（記憶體 commit、fork 失敗、0xC000012D、磁碟）時印 `ENV ERROR` 並停下，被中斷則印 `INTERRUPTED`；兩者都不算結果，排除原因後用 `--resume` 接著跑。同一個 worktree 不要同時跑兩次。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
 
 新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
 
@@ -69,7 +69,7 @@
 
 以下仍然要先問：
 - 改變產品行為或既有規則、資料庫遷移、停止或重啟使用者的伺服器，以及上一節列的事。
-- 驗證失敗、需要超出範圍，或成本明顯增加，例如 `check-verify.sh` 多 10 分鐘以上。
+- 驗證失敗、需要超出範圍，或成本明顯增加，例如完整的 `check-verify.sh` 比約 60 分鐘多出 10 分鐘以上。
 
 ## 分工
 多 agent 流程用 `/delegate`，只有使用者要求時才用。小改動直接在主對話做。
