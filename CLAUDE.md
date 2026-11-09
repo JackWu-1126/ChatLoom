@@ -45,12 +45,13 @@
 - 公開端點：LINE webhook、WebChat、活動頁 `/c`、導流 `/l`、旅程點擊 `/j`、`/api/auth/*`。
 - 新功能要附 pytest。
 - 推播狀態有 draft／scheduled／sending／sent／partial／failed／cancelled／interrupted。`sent_count` 是至少有一則被渠道接受的人數加 WebChat；`Message` 只寫被接受的訊息。即時和排程推播都先提交 sending 紀錄（帶 `progress_at`）再對外傳送，每批（LINE）或每人（Messenger）傳送後就提交 `Message`、`sent_count` 和 `progress_at`，所以外部呼叫期間不占住資料庫寫入。`scheduler_tick` 會把 `progress_at`（沒有就用 `created_at`）超過 `broadcasts.INTERRUPT_AFTER`（5 分鐘）的 sending 紀錄，用條件式 UPDATE 改成 interrupted（中斷，可能部分送達）。interrupted 永遠不會自動重送，`sent_count` 只是下限。進度和收尾的 UPDATE 都要帶狀態條件，傳送端發現已被判定中斷就停止。
-- 推播狀態另有 missed（已錯過）：排程推播的認領是單一條件式 UPDATE，用 CASE 依 `scheduled_at < now − broadcasts.MAX_LATE`（`CHATLOOM_BROADCAST_MAX_LATE_HOURS`，預設 24，合法範圍 0 < x ≤ 87600，0 不是關閉）決定轉成 sending 還是 missed，所以同一則不會既送出又變成 missed。missed 永不送出、不能取消。即時和排程推播受眾 0 人時，admin API 回 422，不建立紀錄；排程到期時受眾才變成 0 人，就以條件式 UPDATE 改成 failed。`CHATLOOM_SCHEDULER_INTERVAL` 同時控制旅程、排程推播和中斷標記，設 0 時三者都不會自動執行，`/journeys/run-due` 只處理旅程。
+- 推播狀態另有 missed（已錯過）：排程推播的認領是單一條件式 UPDATE，用 CASE 依 `scheduled_at < now − broadcasts.MAX_LATE`（`CHATLOOM_BROADCAST_MAX_LATE_HOURS`，預設 24，合法範圍 1/60（1 分鐘）≤ x ≤ 87600，0 不是關閉）決定轉成 sending 還是 missed，所以同一則不會既送出又變成 missed。missed 永不送出、不能取消。即時和排程推播受眾 0 人時，admin API 回 422，不建立紀錄；排程到期時受眾才變成 0 人，就以條件式 UPDATE 改成 failed。`CHATLOOM_SCHEDULER_INTERVAL` 同時控制旅程、排程推播和中斷標記，設 0 時三者都不會自動執行，`/journeys/run-due` 只處理旅程。missed 的說明存 ISO 時間，前端轉成本地時間顯示（舊的「… UTC」格式仍相容）；即時推播在傳送前受眾變成 0 人時記為 failed，前端顯示「沒有推播」，不顯示「可能已有人收到」。
+- `backend/tests/conftest.py` 會移除 `CHATLOOM_BROADCAST_MAX_LATE_HOURS`，避免吃到開發者自己的設定；新增會影響推播行為的環境變數時，也要加進去。
 - channel client 的 `_post` 會把例外轉成 LineError／MetaError，訊息只放例外型別，不放原文，避免 token 外洩；`uncertain=True` 表示沒有 HTTP 回應、結果不明。旅程對 `uncertain` 的錯誤要往外丟（維持重試），對 HTTP 4xx 記 `fail` 事件。新增呼叫 push／deliver 的地方要處理 ChannelError。
 - 冒煙測試第 5 條會在暫存資料庫建立推播，要排在歷史表列數測試之後。
 
 ## 驗證
-改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 6 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 60 分鐘（145 項），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。`bash scripts/check-verify.sh --quick --base master` 只跑和改動檔案相關的項目，加上 `#spot:` 抽查項目，約 15–20 分鐘；最後一行是 `PARTIAL`，不算通過。改到測試、`frontend/e2e/`、`scripts/` 或測試、建置設定時，快速模式會拒絕。資源不足（記憶體 commit、fork 失敗、0xC000012D、磁碟）時印 `ENV ERROR` 並停下，被中斷則印 `INTERRUPTED`；兩者都不算結果，排除原因後用 `--resume` 接著跑。同一個 worktree 不要同時跑兩次。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
+改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 6 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 72 分鐘（168 項，每項約 25 秒），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。`bash scripts/check-verify.sh --quick --base master` 只跑和改動檔案相關的項目，加上 `#spot:` 抽查項目，約 15–20 分鐘；最後一行是 `PARTIAL`，不算通過。改到測試、`frontend/e2e/`、`scripts/` 或測試、建置設定時，快速模式會拒絕。資源不足（記憶體 commit、fork 失敗、0xC000012D、磁碟）時印 `ENV ERROR` 並停下，被中斷則印 `INTERRUPTED`；兩者都不算結果，排除原因後用 `--resume` 接著跑。同一個 worktree 不要同時跑兩次。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
 
 新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
 
@@ -69,7 +70,7 @@
 
 以下仍然要先問：
 - 改變產品行為或既有規則、資料庫遷移、停止或重啟使用者的伺服器，以及上一節列的事。
-- 驗證失敗、需要超出範圍，或成本明顯增加，例如完整的 `check-verify.sh` 比約 60 分鐘多出 10 分鐘以上。
+- 驗證失敗、需要超出範圍，或成本明顯增加，例如 `check-verify.sh` 每項平均時間明顯變慢，或做法本身變慢（2026-11-09 起；新增破壞項目使總時間按比例增加不算）。
 
 ## 分工
 多 agent 流程用 `/delegate`，只有使用者要求時才用。小改動直接在主對話做。
