@@ -41,6 +41,10 @@ BROADCASTS = [
     ("B-missed", "missed", None, "2026-03-11T00:00:00", "排程時間 2026-03-11 00:00 UTC 已過超過 24 小時（上限），沒有送出。"),
     # The same, written by the current code: the time in the text is ISO with an offset. The page shows both in local time.
     ("B-missed-iso", "missed", None, "2026-03-12T01:02:03", "排程時間 2026-03-12T01:02:03+00:00 已過超過 24 小時（上限），沒有送出。"),
+    # Not missed, so the text is shown exactly as stored even though it holds an ISO time (only missed rows are converted).
+    ("B-failed-iso", "failed", "2026-03-13T00:00:00", None, "boom at 2026-03-13T01:02:03+00:00 and 2026-03-13 01:02 UTC"),
+    # Missed, but the times in the text cannot be read as dates: they are kept as written, never shown as "Invalid Date".
+    ("B-missed-bad", "missed", None, "2026-03-14T00:00:00", "排程時間 2026-13-45T99:99:99+00:00（舊格式 2026-13-45 99:99 UTC）已過超過 24 小時（上限），沒有送出。"),
     ("B-cancelled", "cancelled", None, "2026-12-01T00:00:00", ""),
     ("B-draft", "draft", None, None, ""),
     ("B-unknown", "paused-by-someone", None, None, ""),

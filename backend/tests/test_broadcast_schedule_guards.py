@@ -353,6 +353,7 @@ def test_readme_documents_the_limit_with_default_range_and_no_zero():
     readme = Path(__file__).resolve().parents[2].joinpath("README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if line.startswith(f"| `{VAR}`"))
     assert "`24`" in row and "87600" in row and "大於 0" in row and "不能用 0 關閉" in row, row
+    assert "最小 1 分鐘" in row and "0.0167" in row, row  # the minimum is documented too
 
 
 # ---- gap fixes: minimum limit, limits above 24 take effect, tests ignore the developer's environment, wording --------
