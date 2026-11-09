@@ -51,9 +51,16 @@ export function detailText(detail: unknown): string | null {
   return parts.join("\n");
 }
 
+/** An answer from the server that was not ok. `status` is the HTTP status; a failure with no answer at all (lost connection) is not an ApiError. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function failure(r: Response): Promise<Error> {
   const detail = await r.json().catch(() => ({}));
-  return new Error(detailText(detail.detail) ?? `${r.status} ${r.statusText}`);
+  return new ApiError(detailText(detail.detail) ?? `${r.status} ${r.statusText}`, r.status);
 }
 
 /** Login, setup and status live outside /api/admin and don't need a credential. */

@@ -135,9 +135,11 @@ export function cancelConfirmText(name: string, scheduledAt: string | undefined)
 
 export const SCHEDULED_RESULT_PREFIX = "已排程：";
 
-// A scheduling request that failed. Nothing is sent by a schedule request itself, so the "may already have gone out, do not
-// resend" warning of an immediate broadcast would be wrong; the server's message is shown as written. Only a lost connection
-// leaves it unknown whether the row exists, hence the pointer to the history.
-export function broadcastScheduleError(message: string): string {
-  return `沒有建立排程：${message}\n排程推播在時間到之前不會送出任何訊息。請修正後重試；如果是連線中斷，請先看下方推播紀錄有沒有這一筆再重試。`;
+// A scheduling request that failed. Nothing is sent by a schedule request itself, so the "may already have gone out" warning of
+// an immediate broadcast would be wrong; the server's message is shown as written. `definite` = the server refused it (HTTP 4xx):
+// nothing was created, fix it and try again. Otherwise (5xx, a proxy timeout, a lost connection) the server may have written the
+// row before failing, and trying again would schedule it twice (both would be sent), so the history must be looked at first.
+export function broadcastScheduleError(message: string, definite: boolean): string {
+  if (definite) return `沒有建立排程：${message}\n排程推播在時間到之前不會送出任何訊息。請修正後重試。`;
+  return `不確定是否已建立排程：${message}\n伺服器可能已經寫入排程才出錯。請先看下方推播紀錄有沒有這一筆，再決定是否重試；重複建立會讓同一則在時間到時送出兩次。`;
 }

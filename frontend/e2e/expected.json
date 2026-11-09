@@ -9,6 +9,8 @@
     "broadcast to an audience of 0 shows a clear notice, is neither sent nor a request failure, and leaves no record",
     "scheduled broadcast is created from a local time, listed as scheduled with that time, and can be cancelled after a confirmation",
     "scheduling blocks a past time in the browser, shows the server's refusal as written, and shows a failed cancel as written",
-    "scheduling with no time shows a notice, and switching back to immediate sends an immediate broadcast"
+    "scheduling with no time shows a notice, and switching back to immediate sends an immediate broadcast",
+    "a schedule request that fails with a 5xx or a lost connection says it is not known whether it was created, and reloads the history",
+    "a 422 with several validation errors shows each on its own line without the body prefix"
   ]
 }

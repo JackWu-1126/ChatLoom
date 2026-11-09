@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, Broadcast, Condition, Tag } from "../api";
+import { api, ApiError, Broadcast, Condition, Tag } from "../api";
 import { useBot } from "../App";
 import { CHANNEL_LABEL } from "../components";
 import { useLoad } from "../useLoad";
@@ -184,7 +184,9 @@ export default function BroadcastPage() {
                 api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
                 return;
               }
-              setStatus(mode === "schedule" ? broadcastScheduleError(message) : broadcastRequestError(message));
+              // The server refused it (4xx) = nothing was created. A 5xx or no answer at all can come after the row was written.
+              const definite = err instanceof ApiError && err.status >= 400 && err.status < 500;
+              setStatus(mode === "schedule" ? broadcastScheduleError(message, definite) : broadcastRequestError(message));
               setStatusAlert(true);
               reloadHistory(); // the broadcast may exist anyway; a failing reload keeps the message above and the old table
             } finally {

@@ -454,6 +454,7 @@ test("scheduling blocks a past time in the browser, shows the server's refusal a
   await expect(refused).not.toContainText("Unprocessable");
   // A refused schedule creates nothing and sends nothing, so the immediate-send warning must not appear.
   await expect(refused).toContainText("沒有建立排程");
+  await expect(refused, "a refusal (4xx) is not an unknown outcome").not.toContainText("不確定");
   await expect(refused).not.toContainText("可能已經開始傳送");
   await expect(refused).not.toContainText("不要直接重送");
   await expect(refused).not.toContainText("[object Object]");
@@ -530,4 +531,76 @@ test("scheduling with no time shows a notice, and switching back to immediate se
   expect(posts[0].scheduled_at, "no scheduled_at in an immediate request").toBeUndefined();
   expect(dialogs[0]).toContain("確定推播給 1 人");
   expect(dialogs[0], "the confirm does not talk about a schedule").not.toContain("排程");
+});
+
+// A schedule request that fails with a 5xx or without any answer: the server may have written the row first (it commits before it
+// answers), so the page must not say "nothing was created", must send people to the history, and must reload it. Here the real
+// server does create the row and only the answer is replaced, so the reload is visible as the new row.
+test("a schedule request that fails with a 5xx or a lost connection says it is not known whether it was created, and reloads the history", async ({ page }) => {
+  await signIn(page);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByText("符合 1 人")).toBeVisible();
+  await page.getByRole("radio", { name: "排程推播" }).check();
+  await page.getByLabel("排程時間（你的本地時間）").fill(SCHEDULE_LOCAL);
+  await page.getByLabel("文字").fill("哈囉");
+  const form = page.locator("form");
+  let mode: "504" | "abort" = "504";
+  await page.route("**/api/admin/bots/*/broadcasts", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fetch(); // the server did the work, the answer is lost or replaced
+    if (mode === "abort") return route.abort();
+    return route.fulfill({ status: 504, contentType: "text/plain", body: "Gateway Timeout" });
+  });
+
+  for (const [m, name, shows] of [["504", "不確定五零四", /504/], ["abort", "不確定連線中斷", /Failed to fetch|NetworkError|Load failed/i]] as const) {
+    mode = m;
+    await page.getByLabel("推播名稱（內部用）").fill(name);
+    await page.getByRole("button", { name: "排程推播" }).click();
+    const message = form.getByText(/不確定是否已建立排程/);
+    await expect(message, `${m}: unknown outcome`).toBeVisible();
+    await expect(message).toContainText("先看下方推播紀錄");
+    await expect(message).toContainText(shows);
+    await expect(message, `${m}: must not claim nothing was created`).not.toContainText("沒有建立排程");
+    await expect(message, `${m}: no immediate-send warning`).not.toContainText("可能已經開始傳送");
+    expect(await message.evaluate((e) => getComputedStyle(e).color), `${m}: red`).toBe(DANGER);
+    const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) });
+    await expect(row.getByRole("cell").nth(3), `${m}: the history was reloaded and shows the row`).toHaveText("已排程");
+    await row.getByRole("button", { name: "取消排程" }).click(); // leave nothing scheduled behind
+    await expect(row.getByRole("cell").nth(3)).toHaveText("已取消");
+  }
+});
+
+// The validation error of FastAPI is an array. Every entry is shown, one per line, as "field：message" without the "body" part
+// of its location.
+test("a 422 with several validation errors shows each on its own line without the body prefix", async ({ page }) => {
+  await signIn(page);
+  page.on("dialog", (dialog) => void dialog.accept());
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByText("符合 1 人")).toBeVisible();
+  await page.route("**/api/admin/bots/*/broadcasts", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({
+      status: 422,
+      json: {
+        detail: [
+          { type: "value_error", loc: ["body", "name"], msg: "first problem", input: "x" },
+          { type: "value_error", loc: ["body", "scheduled_at"], msg: "second problem", input: "y" },
+        ],
+      },
+    });
+  });
+  await page.getByRole("radio", { name: "排程推播" }).check();
+  await page.getByLabel("排程時間（你的本地時間）").fill(SCHEDULE_LOCAL);
+  await page.getByLabel("推播名稱（內部用）").fill("多個錯誤");
+  await page.getByLabel("文字").fill("哈囉");
+  await page.getByRole("button", { name: "排程推播" }).click();
+  const message = page.locator("form").getByText(/沒有建立排程/);
+  await expect(message).toBeVisible();
+  const text = await message.innerText();
+  expect(text, "both errors, one per line, in order").toContain("name：first problem\nscheduled_at：second problem");
+  expect(text).not.toContain("body");
+  expect(text).not.toContain("{");
 });
