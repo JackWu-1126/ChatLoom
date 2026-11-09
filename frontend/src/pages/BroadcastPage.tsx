@@ -14,6 +14,8 @@ import {
   broadcastStatusLabel,
   broadcastTime,
   broadcastErrorText,
+  SCHEDULED_RESULT_PREFIX,
+  broadcastScheduleError,
   cancelConfirmText,
   isNoAudienceError,
   localTime,
@@ -52,15 +54,20 @@ export default function BroadcastPage() {
   const [mode, setMode] = useState<"now" | "schedule">("now");
   const [scheduleAt, setScheduleAt] = useState("");
   const [cancelError, setCancelError] = useState("");
+  const [cancelingId, setCancelingId] = useState<number | null>(null);
 
   async function cancelSchedule(b: Broadcast) {
+    if (cancelingId !== null) return; // a second press while the first runs would meet a 409 for a cancel that worked
     if (!confirm(cancelConfirmText(b.name, b.scheduled_at))) return;
     setCancelError("");
+    setCancelingId(b.id);
     try {
       await api<Broadcast>(`/broadcasts/${b.id}/cancel`, "POST");
+      setStatus((s) => (s.startsWith(SCHEDULED_RESULT_PREFIX) ? "" : s)); // the form must not keep saying "scheduled" for a cancelled row
     } catch (err) {
       setCancelError(err instanceof Error ? err.message : String(err)); // e.g. 409: shown as the server wrote it
     } finally {
+      setCancelingId(null);
       reloadHistory(); // success or not, the table must show what the server now has
     }
   }
@@ -177,7 +184,7 @@ export default function BroadcastPage() {
                 api<Preview>(`/bots/${bot.id}/audience/preview`, "POST", { conditions }).then(setPreview);
                 return;
               }
-              setStatus(broadcastRequestError(message));
+              setStatus(mode === "schedule" ? broadcastScheduleError(message) : broadcastRequestError(message));
               setStatusAlert(true);
               reloadHistory(); // the broadcast may exist anyway; a failing reload keeps the message above and the old table
             } finally {
@@ -191,7 +198,7 @@ export default function BroadcastPage() {
             <label className="row"><input type="radio" name="send-mode" checked={mode === "schedule"} onChange={() => setMode("schedule")} style={{ width: "auto" }} />排程推播</label>
           </div>
           {mode === "schedule" && (
-            <label className="field"><span>排程時間（你的本地時間）</span><input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} required /></label>
+            <label className="field"><span>排程時間（你的本地時間）</span><input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} /></label>
           )}
           <label className="field"><span>推播名稱（內部用）</span><input value={name} onChange={(e) => setName(e.target.value)} required /></label>
           <label className="field"><span>文字</span><textarea value={text} onChange={(e) => setText(e.target.value)} required /></label>
@@ -218,7 +225,7 @@ export default function BroadcastPage() {
                 <td>{broadcastNeedsAttention(b.status) ? <span className="error">{broadcastStatusLabel(b.status)}</span> : broadcastStatusLabel(b.status)}</td>
                 <td className="muted">{broadcastTime(b) && new Date(broadcastTime(b)).toLocaleString()}</td>
                 <td className="small muted" style={{ whiteSpace: "pre-line" }}>{broadcastErrorText(b)}</td>
-                <td>{b.status === "scheduled" && <button className="btn small" onClick={() => cancelSchedule(b)}>取消排程</button>}</td>
+                <td>{b.status === "scheduled" && <button className="btn small" disabled={cancelingId !== null} onClick={() => cancelSchedule(b)}>取消排程</button>}</td>
               </tr>
             ))}
           </tbody>

@@ -73,7 +73,7 @@ export function broadcastCount(b: Pick<Broadcast, "status" | "sent_count">): str
 // and for partial/failed some people may already have the message, so it always warns against resending.
 export function broadcastResult(b: Pick<Broadcast, "status" | "sent_count" | "error" | "scheduled_at">): { text: string; alert: boolean } {
   const detail = b.error ? `\n${b.error}` : "";
-  if (b.status === "scheduled" && b.scheduled_at) return { text: `已排程：${localTime(b.scheduled_at)} 推播${detail}`, alert: false };
+  if (b.status === "scheduled" && b.scheduled_at) return { text: `${SCHEDULED_RESULT_PREFIX}${localTime(b.scheduled_at)} 推播${detail}`, alert: false };
   if (b.status === "sent") return { text: `已送出 ${b.sent_count} 人${detail}`, alert: false };
   if (b.status === "partial") {
     return { text: `部分送達：${b.sent_count} 人已收到，其餘人未送達或結果不明。可能已有人收到，請不要直接重送。${detail}`, alert: true };
@@ -131,4 +131,13 @@ export function scheduleConfirmText(localWhen: string, total: number): string {
 
 export function cancelConfirmText(name: string, scheduledAt: string | undefined): string {
   return `確定取消排程推播「${name}」${scheduledAt ? `（原定 ${localTime(scheduledAt)}）` : ""}？取消後不會送出。`;
+}
+
+export const SCHEDULED_RESULT_PREFIX = "已排程：";
+
+// A scheduling request that failed. Nothing is sent by a schedule request itself, so the "may already have gone out, do not
+// resend" warning of an immediate broadcast would be wrong; the server's message is shown as written. Only a lost connection
+// leaves it unknown whether the row exists, hence the pointer to the history.
+export function broadcastScheduleError(message: string): string {
+  return `沒有建立排程：${message}\n排程推播在時間到之前不會送出任何訊息。請修正後重試；如果是連線中斷，請先看下方推播紀錄有沒有這一筆再重試。`;
 }

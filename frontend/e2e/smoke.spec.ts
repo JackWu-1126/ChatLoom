@@ -327,8 +327,11 @@ test("broadcast to an audience of 0 shows a clear notice, is neither sent nor a 
 
 // Scheduling and cancelling. These tests add rows to the history (and the server is the real throwaway backend), so they run
 // after the history test above, which counts every row. The seeded audience is one WebChat visitor.
-const SCHEDULE_LOCAL = "2030-01-02T03:04"; // typed into the datetime-local input; the browser (Asia/Taipei, +08:00) reads it as local
-const SCHEDULE_ISO = "2030-01-01T19:04:00.000Z"; // what must reach the server: the same moment with an explicit zone
+// One year from now, to the minute. Worked out here from the clock, with the fixed +08:00 of Asia/Taipei (no daylight saving),
+// not by the page's own conversion: SCHEDULE_LOCAL is typed into the datetime-local input, SCHEDULE_ISO is what must reach the server.
+const SCHEDULE_MS = Math.floor((Date.now() + 365 * 86400e3) / 60000) * 60000;
+const SCHEDULE_LOCAL = new Date(SCHEDULE_MS + 8 * 3600e3).toISOString().slice(0, 16);
+const SCHEDULE_ISO = new Date(SCHEDULE_MS).toISOString();
 
 test("scheduled broadcast is created from a local time, listed as scheduled with that time, and can be cancelled after a confirmation", async ({ page }) => {
   await signIn(page);
@@ -384,9 +387,21 @@ test("scheduled broadcast is created from a local time, listed as scheduled with
   expect(dialogs[before], "the cancel confirm names the scheduled time").toContain(local);
   await expect(row.getByRole("cell").nth(3)).toHaveText("已排程");
 
+  // While the cancel request runs the button is locked (a second press would meet a 409 for a cancel that worked).
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/admin/broadcasts/*/cancel", async (route) => {
+    await held;
+    return route.continue();
+  });
   accept = true;
   await cancel.click();
+  await expect(cancel, "the cancel button is locked while the request runs").toBeDisabled();
+  release();
   await expect(row.getByRole("cell").nth(3)).toHaveText("已取消");
+  await page.unroute("**/api/admin/broadcasts/*/cancel");
+  // The form no longer says "scheduled" for a row that is cancelled.
+  await expect(form.getByText(/已排程：/)).toHaveCount(0);
   await expect(row.getByRole("button")).toHaveCount(0);
   await expect(row.getByRole("cell").nth(4), "the time stays visible after cancelling").toHaveText(local);
   await expect(page.getByText(/取消排程失敗/)).toHaveCount(0);
@@ -434,6 +449,13 @@ test("scheduling blocks a past time in the browser, shows the server's refusal a
   const refused = form.getByText(/scheduled_at must be in the future/);
   await expect(refused).toBeVisible();
   await expect(refused).toContainText("Value error, scheduled_at must be in the future");
+  await expect(refused).toContainText("scheduled_at：Value error, scheduled_at must be in the future"); // "field：message", not JSON, not "422 ..."
+  await expect(refused).not.toContainText("422");
+  await expect(refused).not.toContainText("Unprocessable");
+  // A refused schedule creates nothing and sends nothing, so the immediate-send warning must not appear.
+  await expect(refused).toContainText("沒有建立排程");
+  await expect(refused).not.toContainText("可能已經開始傳送");
+  await expect(refused).not.toContainText("不要直接重送");
   await expect(refused).not.toContainText("[object Object]");
   await expect(refused).not.toContainText('"msg"');
   expect(await refused.evaluate((e) => getComputedStyle(e).color), "the server refusal is red").toBe(DANGER);
@@ -459,4 +481,53 @@ test("scheduling blocks a past time in the browser, shows the server's refusal a
   expect(await failed.evaluate((e) => getComputedStyle(e).color), "the failed cancel is red").toBe(DANGER);
   await expect(row.getByRole("cell").nth(3), "the table was reloaded").toHaveText("已取消");
   await expect(row.getByRole("button")).toHaveCount(0);
+
+  // A later cancel that works clears the old red message.
+  await page.getByLabel("推播名稱（內部用）").fill("排程清除舊錯誤");
+  await submit.click();
+  const row2 = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "排程清除舊錯誤", exact: true }) });
+  await expect(row2.getByRole("cell").nth(3)).toHaveText("已排程");
+  await expect(failed, "the old failure is still shown before the next cancel").toBeVisible();
+  await row2.getByRole("button", { name: "取消排程" }).click();
+  await expect(row2.getByRole("cell").nth(3)).toHaveText("已取消");
+  await expect(page.getByText(/取消排程失敗/), "the old failure is gone after a cancel that worked").toHaveCount(0);
+});
+
+test("scheduling with no time shows a notice, and switching back to immediate sends an immediate broadcast", async ({ page }) => {
+  await signIn(page);
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.accept();
+  });
+  const posts: { scheduled_at?: string }[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/broadcasts$/.test(r.url())) posts.push(r.postDataJSON());
+  });
+  await page.goto("/");
+  await page.getByRole("link", { name: "分眾推播" }).click();
+  await expect(page.getByText("符合 1 人")).toBeVisible();
+  await page.getByLabel("推播名稱（內部用）").fill("切回立即");
+  await page.getByLabel("文字").fill("哈囉");
+  const form = page.locator("form");
+
+  // No time chosen: a red notice, no confirm, no request.
+  await page.getByRole("radio", { name: "排程推播" }).check();
+  await page.getByRole("button", { name: "排程推播" }).click();
+  const empty = form.getByText("請選擇排程時間。");
+  await expect(empty).toBeVisible();
+  expect(await empty.evaluate((e) => getComputedStyle(e).color), "the empty-time notice is red").toBe(DANGER);
+  expect(dialogs).toEqual([]);
+  expect(posts).toEqual([]);
+
+  // A time is filled in, then the choice goes back to immediate: what is sent is an immediate broadcast.
+  await page.getByLabel("排程時間（你的本地時間）").fill(SCHEDULE_LOCAL);
+  await page.getByRole("radio", { name: "立即推播" }).check();
+  await expect(page.getByLabel("排程時間（你的本地時間）")).toHaveCount(0);
+  await page.getByRole("button", { name: "立即推播" }).click();
+  await expect(form.getByText(/已送出 1 人/)).toBeVisible();
+  expect(posts.length).toBe(1);
+  expect(posts[0].scheduled_at, "no scheduled_at in an immediate request").toBeUndefined();
+  expect(dialogs[0]).toContain("確定推播給 1 人");
+  expect(dialogs[0], "the confirm does not talk about a schedule").not.toContain("排程");
 });

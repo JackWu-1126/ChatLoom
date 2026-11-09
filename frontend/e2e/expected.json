@@ -8,6 +8,7 @@
     "broadcast send result tells sent, partial and failed apart, warns against resending, and locks the button while sending",
     "broadcast to an audience of 0 shows a clear notice, is neither sent nor a request failure, and leaves no record",
     "scheduled broadcast is created from a local time, listed as scheduled with that time, and can be cancelled after a confirmation",
-    "scheduling blocks a past time in the browser, shows the server's refusal as written, and shows a failed cancel as written"
+    "scheduling blocks a past time in the browser, shows the server's refusal as written, and shows a failed cancel as written",
+    "scheduling with no time shows a notice, and switching back to immediate sends an immediate broadcast"
   ]
 }
