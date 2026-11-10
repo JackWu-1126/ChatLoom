@@ -139,26 +139,34 @@ def fail_all_at(client, camp, token, when):
         db.commit()
 
 
-def local_midnight():
-    """The instant today (local day) begins, taken from the program's own day_start/local_day."""
-    return cp.day_start(cp.local_day()).replace(tzinfo=timezone.utc)
+# "Now" is fixed at 10:00 on 2030-01-02 in Taipei (UTC+8) = 02:00 UTC. The local day therefore began at 2030-01-01 16:00:00 UTC.
+# These instants are written out on purpose, not computed with the code under test.
+NOW = datetime(2030, 1, 2, 2, 0, tzinfo=timezone.utc)
+LOCAL_MIDNIGHT = datetime(2030, 1, 1, 16, 0, 0, tzinfo=timezone.utc)
+LAST_SECOND_OF_YESTERDAY = datetime(2030, 1, 1, 15, 59, 59, tzinfo=timezone.utc)
 
 
-def test_failures_from_the_last_second_of_yesterday_do_not_count(client):
+@pytest.fixture
+def taipei_ten_am(monkeypatch):
+    monkeypatch.setattr(cp, "utcnow", lambda: NOW)
+    monkeypatch.setattr(cp, "_LOCAL", timezone(timedelta(hours=8)))  # whatever CHATLOOM_UTC_OFFSET_HOURS says
+
+
+def test_failures_from_the_last_second_of_yesterday_do_not_count(client, taipei_ten_am):
     bot = make_bot(client)
     _, camp = redeem_setup(client, bot)
     _, msgs = session(client, bot["id"])
     token = token_from(msgs)
-    fail_all_at(client, camp, token, local_midnight() - timedelta(seconds=1))
+    fail_all_at(client, camp, token, LAST_SECOND_OF_YESTERDAY)
     assert redeem_page(client, camp, token, "AAA-001").status_code == 200
 
 
-def test_failures_from_the_first_instant_of_today_count(client):
+def test_failures_from_the_first_instant_of_today_count(client, taipei_ten_am):
     bot = make_bot(client)
     _, camp = redeem_setup(client, bot)
     _, msgs = session(client, bot["id"])
     token = token_from(msgs)
-    fail_all_at(client, camp, token, local_midnight())
+    fail_all_at(client, camp, token, LOCAL_MIDNIGHT)
     r = redeem_page(client, camp, token, "AAA-001")
     assert r.status_code == 400 and r.json()["detail"] == "今天輸入錯誤次數太多，請明天再試"
     assert not code_used("AAA-001")
