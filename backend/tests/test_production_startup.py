@@ -33,6 +33,8 @@ def test_production_with_real_settings_starts(monkeypatch):
     ("CHATLOOM_ADMIN_TOKEN", "dev-admin-token"),
     ("CHATLOOM_SECRET_KEY", "dev-secret-key"),
     ("CHATLOOM_PUBLIC_BASE_URL", "http://localhost:8000"),
+    ("CHATLOOM_PUBLIC_BASE_URL", "http://localhost:3000"),
+    ("CHATLOOM_PUBLIC_BASE_URL", "http://localhost"),
 ])
 def test_production_refuses_each_development_default(monkeypatch, var, default):
     production(monkeypatch, **{var: default})

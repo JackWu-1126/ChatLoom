@@ -131,17 +131,37 @@ def test_redeem_refuses_even_the_right_code_after_the_daily_failure_limit(client
     assert redeem_page(client, camp, token_from(other_msgs), "AAA-001").status_code == 200
 
 
-def test_failures_from_before_today_do_not_count(client):
+def fail_all_at(client, camp, token, when):
+    fail_n(client, camp, token, cp.MAX_REDEEM_FAILS_PER_DAY)
+    with SessionLocal() as db:
+        for entry in db.scalars(select(Entry).where(Entry.kind == "redeem_fail")):
+            entry.created_at = when
+        db.commit()
+
+
+def local_midnight():
+    """The instant today (local day) begins, taken from the program's own day_start/local_day."""
+    return cp.day_start(cp.local_day()).replace(tzinfo=timezone.utc)
+
+
+def test_failures_from_the_last_second_of_yesterday_do_not_count(client):
     bot = make_bot(client)
     _, camp = redeem_setup(client, bot)
     _, msgs = session(client, bot["id"])
     token = token_from(msgs)
-    fail_n(client, camp, token, cp.MAX_REDEEM_FAILS_PER_DAY)
-    with SessionLocal() as db:
-        for entry in db.scalars(select(Entry).where(Entry.kind == "redeem_fail")):
-            entry.created_at = datetime.now(timezone.utc) - timedelta(days=2)
-        db.commit()
+    fail_all_at(client, camp, token, local_midnight() - timedelta(seconds=1))
     assert redeem_page(client, camp, token, "AAA-001").status_code == 200
+
+
+def test_failures_from_the_first_instant_of_today_count(client):
+    bot = make_bot(client)
+    _, camp = redeem_setup(client, bot)
+    _, msgs = session(client, bot["id"])
+    token = token_from(msgs)
+    fail_all_at(client, camp, token, local_midnight())
+    r = redeem_page(client, camp, token, "AAA-001")
+    assert r.status_code == 400 and r.json()["detail"] == "今天輸入錯誤次數太多，請明天再試"
+    assert not code_used("AAA-001")
 
 
 # ---- 5. campaign window and survey once ------------------------------------------------------------------------
