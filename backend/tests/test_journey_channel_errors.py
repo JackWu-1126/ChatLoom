@@ -375,17 +375,54 @@ def test_a_slow_worker_does_not_continue_a_run_the_other_worker_already_ended(cl
         assert run.status == "exited" and run.data["variants"] == {"sp": 0}
 
 
-def test_a_slow_worker_does_not_double_count_the_end_of_a_run_it_lost(client, net, monkeypatch):
-    """After a lost run the slow worker's pending events (done, enter...) must not be committed."""
-    build(client, [node("s1", "send", text="一"), node("tag", "tag", add=["已收到"])], [edge("s1", "tag")])
-    seen = other_worker_when_node_is_read(monkeypatch, "tag")
+def test_a_slow_worker_does_not_count_or_overwrite_the_wait_of_a_run_it_lost(client, net, monkeypatch):
+    """Worker B already put the run to wait. The slow worker A then reaches the same wait node; its final write must be refused:
+    no second "wait" or "enter" event."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    build(client, [node("s1", "send", text="一"), node("w", "wait", amount=2, unit="hours"), node("s2", "send", text="二")], [edge("s1", "w"), edge("w", "s2")])
+    seen = other_worker_when_node_is_read(monkeypatch, "w")
     tick()
     assert seen == [1]
     with SessionLocal() as db:
         kinds = [(e.node_id, e.kind) for e in db.scalars(select(JourneyEvent))]
-        assert kinds.count(("tag", "enter")) == 1
-        assert [k for k in kinds if k[1] == "done"] == [("tag", "done")]
-    assert runs() == ["done"]
+        assert kinds.count(("w", "wait")) == 1 and kinds.count(("w", "enter")) == 1
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "active" and run.data.get("waited") == "w"
+    assert [t for _, t in sent(net)] == ["一"]
+
+
+def test_claiming_a_run_replaces_the_stamp_of_the_previous_owner(client, net, monkeypatch):
+    """The second worker's stamp differs from the first worker's, so the first one can never pass an ownership check later."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    import app.conversation as conv
+
+    build(client, [node("s1", "send", text="一"), node("s2", "send", text="二")], [edge("s1", "s2")])
+    stamps = []
+    real_advance = jr.advance
+
+    def spy(db, run):
+        stamps.append(run._lease)
+        return real_advance(db, run)
+
+    monkeypatch.setattr(jr, "advance", spy)
+    real, seen = conv.deliver, []
+
+    def deliver_then_other_worker(*a, **kw):
+        real(*a, **kw)
+        if not seen:
+            seen.append(None)
+            with SessionLocal() as db2:
+                seen[0] = jr.run_due(db2, now=utcnow() + timedelta(minutes=6))
+
+    monkeypatch.setattr(conv, "deliver", deliver_then_other_worker)
+    tick()
+    assert seen == [1] and len(stamps) == 2 and stamps[0] != stamps[1]
 
 
 def test_run_due_survives_a_lost_run_and_goes_on_with_the_next_one(client, net, monkeypatch):
