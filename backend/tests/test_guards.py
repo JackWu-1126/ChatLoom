@@ -139,9 +139,9 @@ def fail_all_at(client, camp, token, when):
         db.commit()
 
 
-# "Now" is fixed at 10:00 on 2030-01-02 in Taipei (UTC+8) = 02:00 UTC. The local day therefore began at 2030-01-01 16:00:00 UTC.
-# These instants are written out on purpose, not computed with the code under test.
-NOW = datetime(2030, 1, 2, 2, 0, tzinfo=timezone.utc)
+# "Now" is fixed at 03:00 on 2030-01-02 in Taipei (UTC+8) = 19:00 UTC on 2030-01-01, so the UTC date and the local date differ.
+# The local day therefore began at 2030-01-01 16:00:00 UTC. These instants are written out on purpose, not computed with the code under test.
+NOW = datetime(2030, 1, 1, 19, 0, tzinfo=timezone.utc)
 LOCAL_MIDNIGHT = datetime(2030, 1, 1, 16, 0, 0, tzinfo=timezone.utc)
 LAST_SECOND_OF_YESTERDAY = datetime(2030, 1, 1, 15, 59, 59, tzinfo=timezone.utc)
 
