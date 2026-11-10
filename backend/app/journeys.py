@@ -17,6 +17,7 @@ import hmac
 import logging
 import random
 import threading
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -32,6 +33,15 @@ from .tags import add_tags, remove_tags
 
 log = logging.getLogger("chatloom.journeys")
 MAX_STEPS = 50
+# deliver() commits, which releases run_due's row lock. Until the pass ends, the run is parked on its next node with a wake time
+# this far ahead, so no other worker claims it meanwhile. Same length as the broadcast INTERRUPT_AFTER: a step that takes longer
+# is already treated as dead elsewhere. If the process dies, the run continues from the next node after the lease; nothing already
+# sent is sent again.
+LEASE = timedelta(minutes=5)
+
+
+class TakenOver(Exception):
+    """Another worker claimed the run after our lease ran out; stop without touching it."""
 TRIGGER_LABEL = {
     "follow": "加入好友／開啟 WebChat",
     "tag_added": "被貼上標籤",
@@ -178,12 +188,15 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
             outs.append({"type": "text", "text": render(data.get("text", ""), contact), "buttons": buttons})
     if not outs:
         return
-    # deliver() commits. Park the run on the NEXT node (due now) before that commit, so a later uncertain error cannot leave
-    # it active with no wake time, and a retry never re-sends what has already gone out.
+    # deliver() commits (and so releases the row lock). Park the run on the NEXT node with a lease before that commit: another
+    # worker cannot claim it meanwhile, a later uncertain error cannot leave it active with no wake time, and a retry never
+    # re-sends what has already gone out. The token tells us afterwards whether the lease was still ours.
+    token = uuid.uuid4().hex
+    run.data = {**run.data, "lease": token}
     if next_id is None:
         run.status, run.wake_at = "done", None
     else:
-        run.node_id, run.wake_at = next_id, utcnow()
+        run.node_id, run.wake_at = next_id, utcnow() + LEASE
     try:
         deliver(db, bot, contact, outs, sender="journey")
     except ChannelError as exc:  # the push happens before deliver() writes anything, so nothing to undo
@@ -191,6 +204,9 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
             raise
         _event(db, run, node["id"], "fail", reason=str(exc)[:200])
         return
+    db.refresh(run, with_for_update=True)  # lock the row again, and see whether somebody took it over while we were sending
+    if run.data.get("lease") != token:
+        raise TakenOver
     run.data = {**run.data, "last_send": node["id"]}
     _event(db, run, node["id"], "send")
     db.commit()
@@ -282,7 +298,12 @@ def run_due(db: Session, now: datetime | None = None, limit: int = 200) -> int:
         if run is None:
             break
         run.wake_at = None
-        advance(db, run)
+        try:
+            advance(db, run)
+        except TakenOver:
+            db.rollback()  # the other worker owns the run now
+            done += 1
+            continue
         db.commit()
         done += 1
     return done

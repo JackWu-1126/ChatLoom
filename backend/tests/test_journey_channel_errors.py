@@ -191,3 +191,117 @@ def test_a_failure_after_the_last_send_does_not_leave_the_run_active_without_a_w
     with SessionLocal() as db:
         run = db.scalar(select(JourneyRun))
         assert run.status == "done" and run.wake_at is None
+
+
+def two_send_journey(client, extra_nodes=(), extra_edges=()):
+    bot = make_bot(client)
+    client.patch(f"/api/admin/bots/{bot['id']}", json={"line_access_token": "tok"}, headers=ADMIN)
+    with SessionLocal() as db:
+        db.add(Contact(bot_id=bot["id"], channel="line", external_id="U1"))
+        db.commit()
+    j = make_journey(
+        client, bot["id"],
+        [node("t", "trigger", event="manual"), node("s1", "send", text="一"), node("s2", "send", text="二"), *extra_nodes],
+        [edge("t", "s1"), edge("s1", "s2"), *extra_edges],
+    )
+    client.post(f"/api/admin/journeys/{j['id']}/enroll", json={"conditions": [{"kind": "channel", "value": "line"}]}, headers=ADMIN)
+
+
+def texts_sent(net):
+    return [p["messages"][0]["text"] for _, p in net.calls]
+
+
+def test_another_worker_cannot_claim_the_run_while_the_first_is_still_sending(client, net, monkeypatch):
+    """deliver() commits, which drops run_due's row lock. Right after the first send is accepted, a second worker (another
+    session) runs run_due: it must find nothing, so the second message goes out once."""
+    import app.conversation as conv
+
+    two_send_journey(client)
+    real, other = conv.deliver, []
+
+    def deliver_then_other_worker(*a, **kw):
+        real(*a, **kw)
+        if not other:
+            with SessionLocal() as db2:
+                other.append(jr.run_due(db2))
+
+    monkeypatch.setattr(conv, "deliver", deliver_then_other_worker)
+    tick()
+    assert other == [0]
+    assert texts_sent(net) == ["一", "二"]
+    assert runs() == ["done"]
+
+
+def test_a_worker_that_dies_after_a_send_is_continued_after_the_lease_without_resending(client, net, monkeypatch):
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    import app.conversation as conv
+
+    two_send_journey(client)
+    real = conv.deliver
+
+    def deliver_then_die(*a, **kw):
+        real(*a, **kw)
+        raise RuntimeError("process died")
+
+    monkeypatch.setattr(conv, "deliver", deliver_then_die)
+    with SessionLocal() as db:
+        with pytest.raises(RuntimeError):
+            jr.run_due(db)
+        db.rollback()
+    monkeypatch.setattr(conv, "deliver", real)
+    assert texts_sent(net) == ["一"]
+    with SessionLocal() as db:
+        assert jr.run_due(db) == 0  # inside the lease
+        assert jr.run_due(db, now=utcnow() + timedelta(minutes=4)) == 0
+        assert jr.run_due(db, now=utcnow() + timedelta(minutes=6)) == 1
+    assert texts_sent(net) == ["一", "二"]
+    assert runs() == ["done"]
+
+
+def test_a_finished_pass_leaves_no_lease_behind(client, net):
+    """After a send followed by a wait, wake_at is the wait's time; after the last send the run is done with no wake time."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    two_send_journey(client, [node("w", "wait", mode="duration", amount=2, unit="hours"), node("s3", "send", text="三")], [edge("s2", "w"), edge("w", "s3")])
+    tick()
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "active" and run.node_id == "w" and run.data.get("waited") == "w"
+        assert timedelta(minutes=110) < run.wake_at - utcnow() < timedelta(minutes=130)  # the wait, not the 5-minute lease
+        assert jr.run_due(db, now=utcnow() + timedelta(minutes=10)) == 0
+        assert jr.run_due(db, now=utcnow() + timedelta(minutes=130)) == 1
+    assert texts_sent(net) == ["一", "二", "三"]
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "done" and run.wake_at is None
+
+
+def test_a_worker_whose_lease_ran_out_stops_when_another_worker_has_taken_the_run(client, net, monkeypatch):
+    """A is slow: its lease runs out and worker B continues the run (sends the second message). When A comes back it must notice
+    and stop, not send the second message again or overwrite B's state."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    import app.conversation as conv
+
+    two_send_journey(client)
+    real, other = conv.deliver, []
+
+    def deliver_then_lease_expires(*a, **kw):
+        real(*a, **kw)
+        if not other:
+            other.append(None)  # B's own sends come through here too
+            with SessionLocal() as db2:
+                other[0] = jr.run_due(db2, now=utcnow() + timedelta(minutes=6))
+
+    monkeypatch.setattr(conv, "deliver", deliver_then_lease_expires)
+    tick()
+    assert other == [1]
+    assert texts_sent(net) == ["一", "二"]
+    assert runs() == ["done"]
