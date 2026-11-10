@@ -11,6 +11,9 @@ os.environ["CHATLOOM_SCHEDULER_INTERVAL"] = "0"
 # The tests assume the default limit for late broadcasts (24 hours); a value the developer set in the shell must not leak in.
 # A test that needs another value sets it itself.
 os.environ.pop("CHATLOOM_BROADCAST_MAX_LATE_HOURS", None)
+# Same for the production start-up check (test_production_startup.py): the tests run in "development" with the default key and URL.
+for _name in ("CHATLOOM_ENV", "CHATLOOM_SECRET_KEY", "CHATLOOM_PUBLIC_BASE_URL"):
+    os.environ.pop(_name, None)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
