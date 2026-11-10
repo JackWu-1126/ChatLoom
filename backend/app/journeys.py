@@ -17,12 +17,12 @@ import hmac
 import logging
 import random
 import threading
-import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from . import campaigns
 from .audience import matches
@@ -33,15 +33,45 @@ from .tags import add_tags, remove_tags
 
 log = logging.getLogger("chatloom.journeys")
 MAX_STEPS = 50
-# deliver() commits, which releases run_due's row lock. Until the pass ends, the run is parked on its next node with a wake time
-# this far ahead, so no other worker claims it meanwhile. Same length as the broadcast INTERRUPT_AFTER: a step that takes longer
-# is already treated as dead elsewhere. If the process dies, the run continues from the next node after the lease; nothing already
-# sent is sent again.
+# A run is owned by whoever holds its current wake_at "stamp" (a lease end that is different every time it is written).
+# run_due() claims a run by replacing the stamp, which makes the previous owner's stamp stale; every write to the run is a
+# conditional UPDATE on (id, status = active, wake_at = my stamp), so a slow worker whose lease ran out gets rowcount 0 and
+# stops. deliver() commits, which drops the row lock, so the stamp is also the lease between two sends: for LEASE after the last
+# write nobody else claims the run. If the process dies the run continues from the next node after that; nothing already sent
+# is sent again. A step that takes longer than LEASE while the process is paused can still be repeated by the new owner.
 LEASE = timedelta(minutes=5)
 
 
 class TakenOver(Exception):
     """Another worker claimed the run after our lease ran out; stop without touching it."""
+
+
+def _stamp(prev: datetime | None) -> datetime:
+    new = utcnow() + LEASE
+    return prev + timedelta(microseconds=1) if prev is not None and new <= prev else new
+
+
+def _checkpoint(db: Session, run: JourneyRun) -> None:
+    """Write the run's state (node, status, data, wake_at as set on the object) only if we still own it; else TakenOver.
+    The UPDATE also keeps the row locked until the next commit. The object is clean afterwards, so a later flush or deliver()'s
+    commit does not write it again without the condition."""
+    lease = getattr(run, "_lease", None)
+    if lease is None:  # not running under run_due()
+        return
+    with db.no_autoflush:
+        values = {"node_id": run.node_id, "status": run.status, "data": run.data, "wake_at": run.wake_at}
+        res = db.execute(
+            update(JourneyRun)
+            .where(JourneyRun.id == run.id, JourneyRun.status == "active", JourneyRun.wake_at == lease)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+    if res.rowcount != 1:
+        raise TakenOver
+    for key, value in values.items():
+        set_committed_value(run, key, value)
+    run._finished = run.status != "active"  # type: ignore[attr-defined]
+    run._lease = run.wake_at if not run._finished else None  # type: ignore[attr-defined]
 TRIGGER_LABEL = {
     "follow": "加入好友／開啟 WebChat",
     "tag_added": "被貼上標籤",
@@ -191,12 +221,14 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
     # deliver() commits (and so releases the row lock). Park the run on the NEXT node with a lease before that commit: another
     # worker cannot claim it meanwhile, a later uncertain error cannot leave it active with no wake time, and a retry never
     # re-sends what has already gone out. The token tells us afterwards whether the lease was still ours.
-    token = uuid.uuid4().hex
-    run.data = {**run.data, "lease": token}
+    # Park the run on the NEXT node (or finished) under a fresh stamp before pushing, atomically with the ownership check. It is
+    # committed together with the messages by deliver(), so a crash after the push continues after the lease, not by re-sending;
+    # an uncertain error rolls it back (first send of the pass: next tick; later ones: after the lease).
     if next_id is None:
         run.status, run.wake_at = "done", None
     else:
-        run.node_id, run.wake_at = next_id, utcnow() + LEASE
+        run.node_id, run.wake_at = next_id, _stamp(getattr(run, "_lease", None))
+    _checkpoint(db, run)
     try:
         deliver(db, bot, contact, outs, sender="journey")
     except ChannelError as exc:  # the push happens before deliver() writes anything, so nothing to undo
@@ -204,11 +236,15 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
             raise
         _event(db, run, node["id"], "fail", reason=str(exc)[:200])
         return
-    db.refresh(run, with_for_update=True)  # lock the row again, and see whether somebody took it over while we were sending
-    if run.data.get("lease") != token:
-        raise TakenOver
+    _event(db, run, node["id"], "send")  # kept even if we lost the run meanwhile: the message did go out
     run.data = {**run.data, "last_send": node["id"]}
-    _event(db, run, node["id"], "send")
+    try:
+        if not getattr(run, "_finished", False):  # a finished run (last send) can no longer be claimed by anyone
+            _checkpoint(db, run)
+    except TakenOver:
+        db.expire(run)  # drop our unconditional changes, keep the event
+        db.commit()
+        raise
     db.commit()
 
 
@@ -297,14 +333,27 @@ def run_due(db: Session, now: datetime | None = None, limit: int = 200) -> int:
         )
         if run is None:
             break
-        run.wake_at = None
+        # Claim: a new stamp makes any earlier owner (a worker whose lease ran out) stale. Not committed yet, so an uncertain
+        # error on the first send rolls back to the old wake_at and the next tick retries.
+        stamp = _stamp(run.wake_at)
+        claimed = db.execute(
+            update(JourneyRun)
+            .where(JourneyRun.id == run.id, JourneyRun.status == "active", JourneyRun.wake_at == run.wake_at)
+            .values(wake_at=stamp)
+            .execution_options(synchronize_session=False)
+        )
+        if claimed.rowcount != 1:
+            db.rollback()
+            continue
+        set_committed_value(run, "wake_at", stamp)
+        run._lease, run._finished = stamp, False  # type: ignore[attr-defined]
         try:
             advance(db, run)
+            if not run._finished:  # type: ignore[attr-defined]
+                _checkpoint(db, run)
+            db.commit()
         except TakenOver:
             db.rollback()  # the other worker owns the run now
-            done += 1
-            continue
-        db.commit()
         done += 1
     return done
 

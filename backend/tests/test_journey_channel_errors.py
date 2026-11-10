@@ -305,3 +305,110 @@ def test_a_worker_whose_lease_ran_out_stops_when_another_worker_has_taken_the_ru
     assert other == [1]
     assert texts_sent(net) == ["一", "二"]
     assert runs() == ["done"]
+    with SessionLocal() as db:
+        assert db.scalar(select(JourneyRun)).data["last_send"] == "s2"  # the slow worker did not write its own "s1" over it
+        assert [e.kind for e in db.scalars(select(JourneyEvent).where(JourneyEvent.node_id == "s1"))].count("send") == 1  # and its send is counted
+
+
+def build(client, nodes, edges, contacts=1):
+    bot = make_bot(client)
+    client.patch(f"/api/admin/bots/{bot['id']}", json={"line_access_token": "tok"}, headers=ADMIN)
+    with SessionLocal() as db:
+        db.add_all([Contact(bot_id=bot["id"], channel="line", external_id=f"U{i}") for i in range(contacts)])
+        db.commit()
+    j = make_journey(client, bot["id"], [node("t", "trigger", event="manual"), *nodes], [edge("t", nodes[0]["id"]), *edges])
+    client.post(f"/api/admin/journeys/{j['id']}/enroll", json={"conditions": [{"kind": "channel", "value": "line"}]}, headers=ADMIN)
+
+
+def sent(net):
+    return [(p["to"], p["messages"][0]["text"]) for _, p in net.calls]
+
+
+def other_worker_when_node_is_read(monkeypatch, node_id):
+    """Run another worker (its lease view: +6 minutes) the first time the worker under test reads `node_id`."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    real, seen = jr._node, []
+
+    def hooked(journey, nid):
+        if nid == node_id and not seen:
+            seen.append(None)
+            with SessionLocal() as db2:
+                seen[0] = jr.run_due(db2, now=utcnow() + timedelta(minutes=6))
+        return real(journey, nid)
+
+    monkeypatch.setattr(jr, "_node", hooked)
+    return seen
+
+
+def test_a_slow_worker_is_stopped_before_its_second_push_when_another_worker_took_the_run(client, net, monkeypatch):
+    """A has committed the first send, then stalls before the second. B takes the run and sends the rest. A must not push."""
+    build(client, [node("s1", "send", text="一"), node("s2", "send", text="二"), node("s3", "send", text="三")], [edge("s1", "s2"), edge("s2", "s3")])
+    seen = other_worker_when_node_is_read(monkeypatch, "s2")
+    tick()
+    assert seen == [1]
+    assert [t for _, t in sent(net)] == ["一", "二", "三"]  # each exactly once
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "done" and run.data["last_send"] == "s3"
+
+
+def test_a_slow_worker_does_not_continue_a_run_the_other_worker_already_ended(client, net, monkeypatch):
+    """Control group of a split: B draws the control branch (the run exits). A, resuming, draws the other branch: it must not
+    send that branch to the person, and must not overwrite the state."""
+    branches = [{"label": "對照", "weight": 1}, {"label": "實驗", "weight": 1}]
+    build(
+        client,
+        [node("s1", "send", text="一"), node("sp", "split", branches=branches), node("s2", "send", text="二")],
+        [edge("s1", "sp"), edge("sp", "s2", "branch-1")],
+    )
+    draws = iter([[0], [1]])
+    monkeypatch.setattr(jr.random, "choices", lambda *a, **kw: next(draws))
+    seen = other_worker_when_node_is_read(monkeypatch, "sp")
+    tick()
+    assert seen == [1]
+    assert [t for _, t in sent(net)] == ["一"]  # the control person never gets "二"
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "exited" and run.data["variants"] == {"sp": 0}
+
+
+def test_a_slow_worker_does_not_double_count_the_end_of_a_run_it_lost(client, net, monkeypatch):
+    """After a lost run the slow worker's pending events (done, enter...) must not be committed."""
+    build(client, [node("s1", "send", text="一"), node("tag", "tag", add=["已收到"])], [edge("s1", "tag")])
+    seen = other_worker_when_node_is_read(monkeypatch, "tag")
+    tick()
+    assert seen == [1]
+    with SessionLocal() as db:
+        kinds = [(e.node_id, e.kind) for e in db.scalars(select(JourneyEvent))]
+        assert kinds.count(("tag", "enter")) == 1
+        assert [k for k in kinds if k[1] == "done"] == [("tag", "done")]
+    assert runs() == ["done"]
+
+
+def test_run_due_survives_a_lost_run_and_goes_on_with_the_next_one(client, net, monkeypatch):
+    """The slow worker's TakenOver is handled inside run_due: nothing is raised and the other runs are processed."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    import app.conversation as conv
+
+    build(client, [node("s1", "send", text="一"), node("s2", "send", text="二")], [edge("s1", "s2")], contacts=2)
+    real, seen = conv.deliver, []
+
+    def deliver_then_other_worker(*a, **kw):
+        real(*a, **kw)
+        if not seen:
+            seen.append(None)
+            with SessionLocal() as db2:
+                seen[0] = jr.run_due(db2, now=utcnow() + timedelta(minutes=6))
+
+    monkeypatch.setattr(conv, "deliver", deliver_then_other_worker)
+    with SessionLocal() as db:
+        jr.run_due(db)  # must not raise
+    assert seen == [2]  # the other worker did both runs
+    assert sorted(sent(net)) == sorted([("U0", "一"), ("U0", "二"), ("U1", "一"), ("U1", "二")])
+    assert runs() == ["done", "done"]
