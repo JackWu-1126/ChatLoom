@@ -675,12 +675,16 @@ test("inbox reply locks the form while sending and sends once", async ({ page })
 // A 502 from reply means the channel did not answer: the message may have arrived. Red warning, the text stays in the box,
 // the message list is reloaded. Any other error is shown as the server wrote it.
 test("inbox reply that fails with 502 warns it may have been delivered, other errors are shown as written", async ({ page }) => {
+  await page.clock.install(); // lets us stop the 3-second polling below, so only an explicit reload can fetch the message list
   await signIn(page);
   await page.goto("/");
   await page.getByRole("link", { name: "即時客服" }).click();
   await page.getByRole("tab", { name: "全部" }).click();
   await page.locator(".conv").first().click();
   const input = page.getByPlaceholder(/以真人客服身分回覆/);
+  await expect(input).toBeVisible();
+  await page.clock.pauseAt(new Date(Date.now() + 3600e3)); // polling is off from here on
+  await page.waitForTimeout(500);
   let status = 502;
   await page.route("**/api/admin/contacts/*/reply", (route) =>
     route.fulfill({ status, json: { detail: status === 502 ? "LineError: timeout" : "客服不可用" } }),
