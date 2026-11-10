@@ -136,3 +136,35 @@ def test_meta_second_message_error_answer_is_a_fail_event_and_not_retried(client
     tick()
     assert "active" not in runs() and events() == ["fail"]
     assert len(net.calls) == 2
+
+
+def test_second_send_timeout_does_not_strand_the_run_and_does_not_resend_the_first(client, net):
+    """First send is committed by deliver(); the second times out. The run must stay findable by run_due (not active with
+    wake_at NULL), must not send the first message again, and must send the second once the network is back."""
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    bot = make_bot(client)
+    client.patch(f"/api/admin/bots/{bot['id']}", json={"line_access_token": "tok"}, headers=ADMIN)
+    with SessionLocal() as db:
+        db.add(Contact(bot_id=bot["id"], channel="line", external_id="U1"))
+        db.commit()
+    j = make_journey(
+        client, bot["id"],
+        [node("t", "trigger", event="manual"), node("s1", "send", text="一"), node("s2", "send", text="二")],
+        [edge("t", "s1"), edge("s1", "s2")],
+    )
+    client.post(f"/api/admin/journeys/{j['id']}/enroll", json={"conditions": [{"kind": "channel", "value": "line"}]}, headers=ADMIN)
+    net.rule = lambda kind, n, payload: timeout() if n == 1 else 200
+    tick()  # scheduler_tick swallows the error and rolls back
+    assert [p["messages"][0]["text"] for _, p in net.calls] == ["一", "二"]  # the second call is the one that timed out
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "active" and run.wake_at is not None and run.node_id == "s2"
+    net.rule = lambda kind, n, payload: 200
+    net.calls.clear()
+    with SessionLocal() as db:
+        assert jr.run_due(db, now=utcnow() + timedelta(days=30)) == 1
+    assert [p["messages"][0]["text"] for _, p in net.calls] == ["二"]  # "一" is not sent again
+    assert "active" not in runs()

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { api, Contact, InboxStatus, Message, TeamMember } from "../api";
+import { api, ApiError, Contact, InboxStatus, Message, TeamMember } from "../api";
 import { useBot, useMe } from "../App";
 import { CHANNEL_LABEL, messagePreview, StatusBadge, TagEditor } from "../components";
 import { ContactLoyalty } from "./CampaignsPage";
@@ -85,6 +85,9 @@ function Conversation({ contactId, team, onChanged }: { contactId: number; team:
   const [messages, reloadMessages] = useLoad<Message[]>(`/contacts/${contactId}/messages`, 3000);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [uncertain, setUncertain] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendLock = useRef(false);
   const logRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -150,23 +153,42 @@ function Conversation({ contactId, team, onChanged }: { contactId: number; team:
           className="chat-form"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!text.trim()) return;
+            if (!text.trim() || sendLock.current) return;
+            sendLock.current = true;
+            setSending(true);
             try {
               await api(`/contacts/${contactId}/reply`, "POST", { text });
               setText("");
               setError("");
+              setUncertain(false);
               reloadContact();
               reloadMessages();
               onChanged();
             } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
+              const message = err instanceof Error ? err.message : String(err);
+              if (err instanceof ApiError && err.status === 502) {
+                setUncertain(true);
+                setError(message);
+                reloadMessages();
+              } else {
+                setUncertain(false);
+                setError(message);
+              }
+            } finally {
+              sendLock.current = false;
+              setSending(false);
             }
           }}
         >
-          <input className="grow" placeholder="以真人客服身分回覆（會自動接手對話）" value={text} onChange={(e) => setText(e.target.value)} />
-          <button className="btn primary">送出</button>
+          <input className="grow" placeholder="以真人客服身分回覆（會自動接手對話）" value={text} onChange={(e) => setText(e.target.value)} disabled={sending} />
+          <button className="btn primary" disabled={sending}>{sending ? "送出中…" : "送出"}</button>
         </form>
-        {error && <p className="error small" style={{ padding: "0 10px" }}>{error}</p>}
+        {uncertain && (
+          <p className="error small" role="alert" style={{ padding: "0 10px" }}>
+            這則訊息可能已送達，請先確認上方對話紀錄再決定是否重送（輸入框內的文字仍保留）。{error && <><br />{error}</>}
+          </p>
+        )}
+        {!uncertain && error && <p className="error small" style={{ padding: "0 10px" }}>{error}</p>}
       </div>
       <ContactPanel contact={contact} onSaved={reloadContact} />
     </>

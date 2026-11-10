@@ -604,3 +604,107 @@ test("a 422 with several validation errors shows each on its own line without th
   expect(text).not.toContain("body");
   expect(text).not.toContain("{");
 });
+
+// 核銷 is one way. The button locks while the request runs, so a double click redeems once, and 撤銷核銷 asks first.
+// Uses the seeded redeem campaign (one unredeemed prize); it leaves the prize unredeemed again.
+test("redeeming a prize locks the button, a double click does not undo it, and undoing asks first", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  await page.getByRole("link", { name: "行銷套件" }).click();
+  await page.getByRole("link", { name: "冒煙兌換活動" }).click();
+  await page.getByRole("tab", { name: "得獎名單" }).click();
+  const row = page.getByRole("row").filter({ has: page.getByRole("cell", { name: "冒煙獎品", exact: true }) });
+  const calls: string[] = [];
+  await page.route("**/api/admin/rewards/*/*", async (route) => {
+    calls.push(route.request().url().split("/").pop() ?? "");
+    await new Promise((r) => setTimeout(r, 600));
+    return route.fallback();
+  });
+
+  const redeem = row.getByRole("button", { name: "核銷", exact: true });
+  await redeem.click();
+  await expect(redeem, "locked while the request runs").toBeDisabled();
+  await redeem.click({ force: true, noWaitAfter: true }).catch(() => undefined); // a second click on the locked button
+  await expect(row.getByText(/^已核銷/)).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(calls, "one redeem request, no second one that would toggle it back").toEqual(["redeem"]);
+  await expect(row.getByText(/^已核銷/)).toBeVisible();
+
+  const dialogs: string[] = [];
+  let answer = false;
+  page.on("dialog", (d) => { dialogs.push(d.message()); return answer ? d.accept() : d.dismiss(); });
+  await row.getByRole("button", { name: "撤銷核銷" }).click();
+  await expect.poll(() => dialogs.length).toBe(1);
+  expect(dialogs[0]).toContain("撤銷");
+  expect(dialogs[0]).toContain("冒煙獎品");
+  await page.waitForTimeout(800);
+  expect(calls, "declining the confirmation sends nothing").toEqual(["redeem"]);
+  await expect(row.getByText(/^已核銷/)).toBeVisible();
+
+  answer = true;
+  await row.getByRole("button", { name: "撤銷核銷" }).click();
+  await expect(row.getByRole("button", { name: "核銷", exact: true })).toBeVisible();
+  await expect(row.getByText(/^已核銷/)).toHaveCount(0);
+  expect(calls).toEqual(["redeem", "unredeem"]);
+});
+
+// The agent reply form locks while sending: clicking and pressing Enter several times sends once.
+test("inbox reply locks the form while sending and sends once", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  await page.getByRole("link", { name: "即時客服" }).click();
+  await page.getByRole("tab", { name: "全部" }).click();
+  await page.locator(".conv").first().click();
+  const input = page.getByPlaceholder(/以真人客服身分回覆/);
+  const send = page.getByRole("button", { name: /^送出/ });
+  let posts = 0;
+  await page.route("**/api/admin/contacts/*/reply", async (route) => {
+    posts += 1;
+    await new Promise((r) => setTimeout(r, 700));
+    return route.fallback();
+  });
+  await input.fill("只送一次");
+  await input.press("Enter");
+  await expect(send).toBeDisabled();
+  await expect(input).toBeDisabled();
+  await send.click({ force: true, noWaitAfter: true }).catch(() => undefined);
+  await input.press("Enter").catch(() => undefined);
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue("");
+  await expect(page.getByRole("log").getByText("只送一次")).toHaveCount(1);
+  expect(posts).toBe(1);
+});
+
+// A 502 from reply means the channel did not answer: the message may have arrived. Red warning, the text stays in the box,
+// the message list is reloaded. Any other error is shown as the server wrote it.
+test("inbox reply that fails with 502 warns it may have been delivered, other errors are shown as written", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/");
+  await page.getByRole("link", { name: "即時客服" }).click();
+  await page.getByRole("tab", { name: "全部" }).click();
+  await page.locator(".conv").first().click();
+  const input = page.getByPlaceholder(/以真人客服身分回覆/);
+  let status = 502;
+  await page.route("**/api/admin/contacts/*/reply", (route) =>
+    route.fulfill({ status, json: { detail: status === 502 ? "LineError: timeout" : "客服不可用" } }),
+  );
+  let loads = 0;
+  page.on("request", (r) => { if (/\/contacts\/\d+\/messages$/.test(r.url())) loads += 1; });
+
+  await input.fill("可能送出了");
+  const before = loads;
+  await input.press("Enter");
+  const warning = page.getByRole("alert").filter({ hasText: "可能已送達" });
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("請先確認");
+  await expect(warning).toContainText("再決定是否重送");
+  expect(await warning.evaluate((e) => getComputedStyle(e).color)).toBe(DANGER);
+  await expect(input).toHaveValue("可能送出了");
+  await expect(input).toBeEnabled();
+  await expect.poll(() => loads, "message list reloaded").toBeGreaterThan(before);
+
+  status = 400;
+  await input.press("Enter");
+  await expect(page.getByText("客服不可用")).toBeVisible();
+  await expect(page.getByText("可能已送達")).toHaveCount(0);
+});

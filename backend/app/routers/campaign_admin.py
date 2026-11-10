@@ -150,13 +150,13 @@ def patch_campaign(campaign_id: int, body: CampaignPatch, db: Session = Depends(
     c = _get(db, Campaign, campaign_id)
     for field, value in body.model_dump(exclude_unset=True).items():
         if field == "settings":
-            value = _clean_settings(c, value or {})
+            value = _clean_settings(db, c, value or {})
         setattr(c, field, value)
     db.commit()
     return campaign_out(db, c)
 
 
-def _clean_settings(c: Campaign, settings: dict[str, Any]) -> dict[str, Any]:
+def _clean_settings(db: Session, c: Campaign, settings: dict[str, Any]) -> dict[str, Any]:
     if c.kind == "stamp":
         keys = []
         for k in settings.get("claim_keys", []):
@@ -165,6 +165,11 @@ def _clean_settings(c: Campaign, settings: dict[str, Any]) -> dict[str, Any]:
                 raise HTTPException(400, "集點代碼只能用英文與數字")
             keys.append({"key": key, "points": max(1, int(k.get("points") or 1)), "label": str(k.get("label", ""))[:50]})
         settings["claim_keys"] = keys
+    if c.kind == "redeem" and settings.get("code_pool_id") not in (None, "", 0):
+        pool_id = settings["code_pool_id"]
+        pool = db.get(CodePool, pool_id) if isinstance(pool_id, int) and not isinstance(pool_id, bool) else None
+        if pool is None or pool.bot_id != c.bot_id:
+            raise HTTPException(400, "序號池必須是這個機器人的序號池")
     if c.kind == "survey":
         for i, q in enumerate(settings.get("questions", [])):
             q["id"] = q.get("id") or f"q{i + 1}"
@@ -329,10 +334,21 @@ def campaign_rewards(campaign_id: int, db: Session = Depends(get_db)):
 
 @router.post("/rewards/{reward_id}/redeem")
 def mark_redeemed(reward_id: int, db: Session = Depends(get_db)):
-    """Staff marks a prize as used (核銷)."""
+    """Staff marks a prize as used (核銷). One way only: an already used prize keeps its time (use /unredeem to undo)."""
     r = _get(db, Reward, reward_id)
-    r.redeemed_at = None if r.redeemed_at else utcnow()
-    db.commit()
+    if r.redeemed_at is None:
+        r.redeemed_at = utcnow()
+        db.commit()
+    return reward_out(r)
+
+
+@router.post("/rewards/{reward_id}/unredeem")
+def unmark_redeemed(reward_id: int, db: Session = Depends(get_db)):
+    """Undo a 核銷."""
+    r = _get(db, Reward, reward_id)
+    if r.redeemed_at is not None:
+        r.redeemed_at = None
+        db.commit()
     return reward_out(r)
 
 

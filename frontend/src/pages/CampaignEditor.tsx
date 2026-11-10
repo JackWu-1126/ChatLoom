@@ -6,7 +6,7 @@ import {
 } from "../api";
 import { useBot } from "../App";
 import { useLoad } from "../useLoad";
-import { KIND_INFO } from "./CampaignsPage";
+import { KIND_INFO, RedeemControl } from "./CampaignsPage";
 
 type Tab = "settings" | "prizes" | "report" | "rewards";
 
@@ -543,9 +543,7 @@ function RewardsTab({ campaign }: { campaign: Campaign }) {
                 <td>{r.name}</td>
                 <td><code>{r.code}</code></td>
                 <td>
-                  <button className={`btn small${r.redeemed_at ? "" : " primary"}`} onClick={async () => { await api(`/rewards/${r.id}/redeem`, "POST"); reload(); }}>
-                    {r.redeemed_at ? `已核銷 ${new Date(r.redeemed_at).toLocaleDateString()}` : "核銷"}
-                  </button>
+                  <RedeemControl reward={r} onChanged={reload} withDate />
                 </td>
               </tr>
             ))}

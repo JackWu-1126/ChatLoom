@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import PUBLIC_BASE_URL, SECRET_KEY, UTC_OFFSET_HOURS
-from .models import Bot, Campaign, Code, Contact, Entry, PointTxn, Prize, Reward, utcnow
+from .models import Bot, Campaign, Code, CodePool, Contact, Entry, PointTxn, Prize, Reward, utcnow
 from .tags import add_tags
 
 KINDS = ("survey", "wheel", "scratch", "stamp", "checkin", "redeem", "referral")
@@ -352,8 +352,12 @@ def redeem(db: Session, campaign: Campaign, contact: Contact, text: str) -> Rewa
     if fails >= MAX_REDEEM_FAILS_PER_DAY:
         raise CampaignError("今天輸入錯誤次數太多，請明天再試")
     value = text.strip()
+    pool_id = setting(campaign, "code_pool_id", 0)
+    pool = db.get(CodePool, pool_id) if isinstance(pool_id, int) and not isinstance(pool_id, bool) else None
+    if pool is None or pool.bot_id != campaign.bot_id:  # never touch another shop's codes, whatever the settings say
+        raise CampaignError("此活動的序號池設定有誤，請聯絡店家")
     code = db.scalar(
-        select(Code).where(Code.pool_id == setting(campaign, "code_pool_id", 0), func.upper(Code.code) == value.upper())
+        select(Code).where(Code.pool_id == pool.id, func.upper(Code.code) == value.upper())
     )
     if code is None or code.used_at is not None:
         _log(db, campaign, contact, kind="redeem_fail", data={"code": value[:100]})

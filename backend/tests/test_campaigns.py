@@ -242,3 +242,85 @@ def test_datetimes_read_back_as_utc(client):
     session(client, bot["id"])
     contact = client.get(f"/api/admin/bots/{bot['id']}/contacts", headers=ADMIN).json()[0]
     assert contact["created_at"].endswith("+00:00") and contact["last_seen_at"].endswith("+00:00")
+
+
+def redeem_setup(client, bot, codes=("AAA-001",)):
+    pool = client.post(f"/api/admin/bots/{bot['id']}/code-pools", json={"name": "序號"}, headers=ADMIN).json()
+    client.post(f"/api/admin/code-pools/{pool['id']}/codes", json={"codes": list(codes)}, headers=ADMIN)
+    camp = create(client, bot["id"], "redeem", "兌換", settings={"code_pool_id": pool["id"]})
+    welcome_with(client, bot, camp["id"])
+    return pool, camp
+
+
+def pool_used(pool):
+    from sqlalchemy import select
+
+    from app.db import SessionLocal
+    from app.models import Code
+
+    with SessionLocal() as db:
+        return [c.used_at is not None for c in db.scalars(select(Code).where(Code.pool_id == pool["id"]).order_by(Code.id))]
+
+
+def test_redeem_campaign_rejects_a_code_pool_of_another_bot(client):
+    mine, other = make_bot(client, "A店"), make_bot(client, "B店")
+    foreign = client.post(f"/api/admin/bots/{other['id']}/code-pools", json={"name": "別店"}, headers=ADMIN).json()
+    camp = create(client, mine["id"], "redeem", "兌換")
+    for bad in (foreign["id"], 999999, "abc", True):
+        r = client.patch(f"/api/admin/campaigns/{camp['id']}", json={"settings": {"code_pool_id": bad}}, headers=ADMIN)
+        assert r.status_code == 400, bad
+    assert client.get(f"/api/admin/campaigns/{camp['id']}", headers=ADMIN).json()["settings"].get("code_pool_id") in (None, "", 0)
+
+
+def test_redeem_refuses_an_existing_cross_bot_pool_and_keeps_the_codes_unused(client):
+    from app.db import SessionLocal
+    from app.models import Campaign
+
+    mine, other = make_bot(client, "A店"), make_bot(client, "B店")
+    foreign, _ = redeem_setup(client, other, ("STEAL-1",))
+    _, camp = redeem_setup(client, mine, ("OWN-1",))
+    with SessionLocal() as db:  # a bad setting that got in some other way (direct database edit)
+        c = db.get(Campaign, camp["id"])
+        c.settings = {**c.settings, "code_pool_id": foreign["id"]}
+        db.commit()
+    vid, msgs = session(client, mine["id"])
+    token = token_from(msgs)
+    r = client.post(f"/api/c/{camp['id']}/redeem", json={"t": token, "code": "STEAL-1"})
+    assert r.status_code >= 400 and "reward" not in r.json()
+    assert pool_used(foreign) == [False]
+    msgs = say(client, mine["id"], vid, "序號 STEAL-1", after=msgs[-1]["id"])
+    assert "序號兌換成功！" not in texts(msgs)
+    assert pool_used(foreign) == [False]
+
+
+def test_redeem_is_one_way_and_unredeem_undoes_it(client):
+    bot = make_bot(client)
+    pool, camp = redeem_setup(client, bot)
+    vid, msgs = session(client, bot["id"])
+    client.post(f"/api/c/{camp['id']}/redeem", json={"t": token_from(msgs), "code": "AAA-001"})
+    rid = client.get(f"/api/admin/campaigns/{camp['id']}/rewards", headers=ADMIN).json()[0]["id"]
+    first = client.post(f"/api/admin/rewards/{rid}/redeem", headers=ADMIN).json()["redeemed_at"]
+    assert first
+    assert client.post(f"/api/admin/rewards/{rid}/redeem", headers=ADMIN).json()["redeemed_at"] == first  # double click stays redeemed
+    assert client.post(f"/api/admin/rewards/{rid}/unredeem", headers=ADMIN).json()["redeemed_at"] is None
+    assert client.post(f"/api/admin/rewards/{rid}/unredeem", headers=ADMIN).json()["redeemed_at"] is None
+    assert client.get(f"/api/admin/campaigns/{camp['id']}/rewards", headers=ADMIN).json()[0]["redeemed_at"] is None
+
+
+def test_agent_may_redeem_and_unredeem_only_within_its_bots(client):
+    from .test_accounts import add_user, setup_admin
+    from .test_accounts import bearer as bearer_headers
+
+    token = setup_admin(client)
+    shop, other = make_bot(client, "台北店"), make_bot(client, "台中店")
+    _, ag = add_user(client, token, "cs@shop.tw", "agent", [shop["id"]])
+    rewards = {}
+    for bot in (shop, other):
+        _, camp = redeem_setup(client, bot)
+        vid, msgs = session(client, bot["id"])
+        client.post(f"/api/c/{camp['id']}/redeem", json={"t": token_from(msgs), "code": "AAA-001"})
+        rewards[bot["id"]] = client.get(f"/api/admin/campaigns/{camp['id']}/rewards", headers=ADMIN).json()[0]["id"]
+    mine, theirs = rewards[shop["id"]], rewards[other["id"]]
+    assert client.post(f"/api/admin/rewards/{mine}/redeem", headers=bearer_headers(ag)).status_code == 200
+    assert client.post(f"/api/admin/rewards/{mine}/unredeem", headers=bearer_headers(ag)).status_code == 200
+    assert client.post(f"/api/admin/rewards/{theirs}/unredeem", headers=bearer_headers(ag)).status_code == 403

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, Campaign, CampaignKind, CampaignSummary, CodePool, RewardRow } from "../api";
 import { useBot } from "../App";
@@ -180,15 +180,52 @@ export function ContactLoyalty({ contactId }: { contactId: number }) {
       {data.rewards.map((r) => (
         <div key={r.id} className="row small">
           <span className="grow">{r.name}{r.code && <span className="muted">（{r.code}）</span>}</span>
-          <button
-            className="btn small"
-            onClick={async () => { await api(`/rewards/${r.id}/redeem`, "POST"); reload(); }}
-            title={r.redeemed_at ? "取消核銷" : "標記為已使用"}
-          >
-            {r.redeemed_at ? "已核銷" : "核銷"}
-          </button>
+          <RedeemControl reward={r} onChanged={reload} />
         </div>
       ))}
     </div>
+  );
+}
+
+/** 核銷 is one way: once used the button becomes「撤銷核銷」, which asks first. Buttons are locked while a request is running. */
+export function RedeemControl({ reward, onChanged, withDate }: { reward: RewardRow; onChanged: () => void; withDate?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const lock = useRef(false);
+  const run = async (action: "redeem" | "unredeem") => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    try {
+      await api(`/rewards/${reward.id}/${action}`, "POST");
+      setError("");
+      onChanged();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="row small">
+      {reward.redeemed_at ? (
+        <>
+          <span>{withDate ? `已核銷 ${new Date(reward.redeemed_at).toLocaleDateString()}` : "已核銷"}</span>
+          <button
+            className="btn small"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(`確定要撤銷「${reward.name}」的核銷嗎？撤銷後這份獎品會回到「未核銷」，顧客可以再使用一次。`)) run("unredeem");
+            }}
+          >
+            撤銷核銷
+          </button>
+        </>
+      ) : (
+        <button className="btn small primary" disabled={busy} title="標記為已使用" onClick={() => run("redeem")}>核銷</button>
+      )}
+      {error && <span className="error">{error}</span>}
+    </span>
   );
 }

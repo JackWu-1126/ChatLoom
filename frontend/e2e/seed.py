@@ -14,7 +14,7 @@ from datetime import datetime, timezone  # noqa: E402
 
 from app import auth  # noqa: E402
 from app.db import SessionLocal, prepare_database  # noqa: E402
-from app.models import Bot, Broadcast, Contact, User  # noqa: E402
+from app.models import Bot, Broadcast, Campaign, Contact, Reward, User  # noqa: E402
 
 BOT_NAME = "冒煙測試機器人"
 
@@ -65,7 +65,13 @@ with SessionLocal() as db:
     db.add(User(email="smoke@example.test", name="Smoke", password_hash=auth.hash_password("smoke-password-1"), role="admin"))
     # One WebChat visitor, so an unfiltered broadcast has an audience (WebChat needs no outside call: recording is delivering).
     db.flush()
-    db.add(Contact(bot_id=bot.id, channel="webchat", external_id="smoke-visitor"))
+    visitor = Contact(bot_id=bot.id, channel="webchat", external_id="smoke-visitor")
+    db.add(visitor)
+    # One redeem campaign with one unredeemed prize, for the 核銷 / 撤銷核銷 smoke test (the last tests of smoke.spec.ts use it).
+    campaign = Campaign(bot_id=bot.id, kind="redeem", name="冒煙兌換活動", settings={})
+    db.add(campaign)
+    db.flush()
+    db.add(Reward(bot_id=bot.id, contact_id=visitor.id, campaign_id=campaign.id, name="冒煙獎品", kind="gift", code="SMOKE-1"))
     for name, status, sent, scheduled, error in BROADCASTS:
         count, progress = PROGRESS.get(name, (1, None))
         db.add(

@@ -11,6 +11,9 @@
     "scheduling blocks a past time in the browser, shows the server's refusal as written, and shows a failed cancel as written",
     "scheduling with no time shows a notice, and switching back to immediate sends an immediate broadcast",
     "a schedule request that fails with a 5xx or a lost connection says it is not known whether it was created, and reloads the history",
-    "a 422 with several validation errors shows each on its own line without the body prefix"
+    "a 422 with several validation errors shows each on its own line without the body prefix",
+    "redeeming a prize locks the button, a double click does not undo it, and undoing asks first",
+    "inbox reply locks the form while sending and sends once",
+    "inbox reply that fails with 502 warns it may have been delivered, other errors are shown as written"
   ]
 }

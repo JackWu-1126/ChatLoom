@@ -40,6 +40,7 @@ AGENT_WRITES = {
     ("PATCH", "/api/admin/contacts/{contact_id}"),
     ("POST", "/api/admin/bots/{bot_id}/tags"),
     ("POST", "/api/admin/rewards/{reward_id}/redeem"),
+    ("POST", "/api/admin/rewards/{reward_id}/unredeem"),
     ("POST", "/api/admin/campaigns/{campaign_id}/points"),
     ("POST", "/api/admin/me/password"),
     ("PATCH", "/api/admin/me/availability"),

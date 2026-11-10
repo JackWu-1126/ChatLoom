@@ -153,7 +153,7 @@ def check_click(run_id: int, node_id: str, index: int, sig: str) -> bool:
     return hmac.compare_digest(expected, sig)
 
 
-def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: JourneyRun, node: dict[str, Any]) -> None:
+def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: JourneyRun, node: dict[str, Any], next_id: str | None = None) -> None:
     from .conversation import deliver  # conversation → engine → … would be circular at import time
     from .engine import Engine, render
 
@@ -178,6 +178,12 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
             outs.append({"type": "text", "text": render(data.get("text", ""), contact), "buttons": buttons})
     if not outs:
         return
+    # deliver() commits. Park the run on the NEXT node (due now) before that commit, so a later uncertain error cannot leave
+    # it active with no wake time, and a retry never re-sends what has already gone out.
+    if next_id is None:
+        run.status, run.wake_at = "done", None
+    else:
+        run.node_id, run.wake_at = next_id, utcnow()
     try:
         deliver(db, bot, contact, outs, sender="journey")
     except ChannelError as exc:  # the push happens before deliver() writes anything, so nothing to undo
@@ -187,6 +193,7 @@ def _send(db: Session, bot: Bot, contact: Contact, journey: Journey, run: Journe
         return
     run.data = {**run.data, "last_send": node["id"]}
     _event(db, run, node["id"], "send")
+    db.commit()
 
 
 def advance(db: Session, run: JourneyRun) -> None:
@@ -228,8 +235,9 @@ def advance(db: Session, run: JourneyRun) -> None:
             run.data = {k: v for k, v in run.data.items() if k != "waited"}
             node_id = _next(journey, node_id)
         elif kind == "send":
-            _send(db, bot, contact, journey, run, node)
-            node_id = _next(journey, node_id)
+            nxt = _next(journey, node_id)
+            _send(db, bot, contact, journey, run, node, nxt)
+            node_id = nxt
         elif kind == "split":
             branches = data.get("branches", [])
             weights = [max(float(b.get("weight", 1)), 0) for b in branches]
