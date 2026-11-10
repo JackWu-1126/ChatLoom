@@ -162,9 +162,32 @@ def test_second_send_timeout_does_not_strand_the_run_and_does_not_resend_the_fir
     with SessionLocal() as db:
         run = db.scalar(select(JourneyRun))
         assert run.status == "active" and run.wake_at is not None and run.node_id == "s2"
+        assert [e.kind for e in db.scalars(select(JourneyEvent).where(JourneyEvent.node_id == "s1")) if e.kind in ("send", "fail")] == ["send"]
     net.rule = lambda kind, n, payload: 200
     net.calls.clear()
     with SessionLocal() as db:
         assert jr.run_due(db, now=utcnow() + timedelta(days=30)) == 1
     assert [p["messages"][0]["text"] for _, p in net.calls] == ["二"]  # "一" is not sent again
     assert "active" not in runs()
+
+
+def test_a_failure_after_the_last_send_does_not_leave_the_run_active_without_a_wake_time(client, net, monkeypatch):
+    """deliver() commits. If the last send is accepted and something later in the same pass breaks, the committed run must
+    already be finished, not active with wake_at NULL (it would be stuck forever, and never retried)."""
+    setup(client, "line", 1)
+    real = jr._event
+
+    def boom(db, run, node_id, kind, **data):
+        if kind == "done":
+            raise RuntimeError("after the last send")
+        return real(db, run, node_id, kind, **data)
+
+    monkeypatch.setattr(jr, "_event", boom)
+    with SessionLocal() as db:
+        with pytest.raises(RuntimeError):
+            jr.run_due(db)
+        db.rollback()
+    assert len(net.calls) == 1
+    with SessionLocal() as db:
+        run = db.scalar(select(JourneyRun))
+        assert run.status == "done" and run.wake_at is None

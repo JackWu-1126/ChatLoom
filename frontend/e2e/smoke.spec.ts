@@ -622,9 +622,8 @@ test("redeeming a prize locks the button, a double click does not undo it, and u
   });
 
   const redeem = row.getByRole("button", { name: "核銷", exact: true });
-  await redeem.click();
+  await redeem.evaluate((el: HTMLElement) => { el.click(); el.click(); }); // two clicks before the page can re-render
   await expect(redeem, "locked while the request runs").toBeDisabled();
-  await redeem.click({ force: true, noWaitAfter: true }).catch(() => undefined); // a second click on the locked button
   await expect(row.getByText(/^已核銷/)).toBeVisible();
   await page.waitForTimeout(800);
   expect(calls, "one redeem request, no second one that would toggle it back").toEqual(["redeem"]);
@@ -664,11 +663,9 @@ test("inbox reply locks the form while sending and sends once", async ({ page })
     return route.fallback();
   });
   await input.fill("只送一次");
-  await input.press("Enter");
+  await page.locator("form.chat-form").evaluate((f: HTMLFormElement) => { f.requestSubmit(); f.requestSubmit(); }); // two submits before the page can re-render
   await expect(send).toBeDisabled();
   await expect(input).toBeDisabled();
-  await send.click({ force: true, noWaitAfter: true }).catch(() => undefined);
-  await input.press("Enter").catch(() => undefined);
   await expect(input).toBeEnabled();
   await expect(input).toHaveValue("");
   await expect(page.getByRole("log").getByText("只送一次")).toHaveCount(1);
