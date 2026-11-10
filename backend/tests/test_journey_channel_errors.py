@@ -166,7 +166,7 @@ def test_second_send_timeout_does_not_strand_the_run_and_does_not_resend_the_fir
     net.rule = lambda kind, n, payload: 200
     net.calls.clear()
     with SessionLocal() as db:
-        assert jr.run_due(db, now=utcnow() + timedelta(days=30)) == 1
+        assert jr.run_due(db, now=utcnow() + timedelta(minutes=6)) == 1
     assert [p["messages"][0]["text"] for _, p in net.calls] == ["二"]  # "一" is not sent again
     assert "active" not in runs()
 
