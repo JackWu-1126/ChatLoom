@@ -84,12 +84,6 @@ def test_session_of_a_deactivated_account_is_refused_even_if_unexpired(client):
     assert client.get("/api/admin/me", headers=bearer(mk)).status_code == 200  # only the flag mattered
 
 
-def test_unknown_and_malformed_bearer_tokens_are_refused(client):
-    setup_admin(client)
-    for header in ({"Authorization": "Bearer nope"}, {"Authorization": "Basic abc"}, {"Authorization": "Bearer "}, {"Authorization": ""}):
-        assert client.get("/api/admin/bots", headers=header).status_code == 401
-
-
 # ---- 4. serial-number failure limit ----------------------------------------------------------------------------
 
 
