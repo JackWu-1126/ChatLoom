@@ -31,10 +31,13 @@
 - 訊息格式為渠道中立的 dict（見 engine.py 檔頭），各渠道在 `app/channels/` 轉換。
 - `ai` 節點出口 handle id 是 `handoff`；contact.state `{"await": "ai"}` 表示停在 AI 節點。
 - `campaign` 節點出口是 `next`；問卷進行中 contact.state 為 `{"await": "survey", campaign_id, q, answers, ...}`，選項按鈕 payload 為 `svy:{campaign}:{q}:{option}`。
-- 活動各類型的 `settings` 欄位說明在 `app/campaigns.py` 檔頭；顧客頁是原生 JS（`app/static/campaign.js`），不經 Vite。
+- 活動各類型的 `settings` 欄位說明在 `app/campaigns.py` 檔頭；顧客頁是原生 JS（`app/static/campaign.js`），不經 Vite。settings 裡引用其他資源的 id（例如 `code_pool_id`），儲存時要確認屬於同一個機器人，使用時也要再擋一次。
+- 核銷是單向的（`/rewards/{id}/redeem`），撤銷用 `/rewards/{id}/unredeem`；兩者權限相同，客服只能用在自己負責的機器人（2026-11-10 使用者確認）。
+- 收件匣真人回覆收到 502 時，保留文字並提示「可能已送達」，避免重送。
 - 時間欄位一律用 `models.UTCDateTime`（存無時區 UTC、讀回帶 UTC），API 輸出的 isoformat 才會有 `+00:00`。
 - 旅程節點格式寫在 `app/journeys.py` 檔頭；出口 handle：condition 是 `yes`/`no`，split 是 `branch-i`，其餘 `next`。前端定義在 `frontend/src/journey/journeyTypes.ts`。
 - 事件只建立 JourneyRun（wake_at=now），實際推送都由 `journeys.run_due()` 執行；測試裡 `CHATLOOM_SCHEDULER_INTERVAL=0` 關掉背景執行緒，用 `run_due(db, now=...)` 推進時間。
+- 處理中的 JourneyRun 用 `wake_at` 當租約（期限 5 分鐘）：認領、每則送出前、收尾都用條件式 UPDATE 確認自己仍持有，被接手就停下不寫。新增會寫 JourneyRun 的地方也要帶這個條件。SQLite 上第二則起傳送期間會佔寫入鎖（只影響本機開發；正式環境是 PostgreSQL）。
 - 傳訊一律透過 `conversation.push()`／`deliver()`，渠道錯誤統一是 `channels.base.ChannelError`（LineError、MetaError 都繼承它）。
 - 轉真人一律呼叫 `engine.open_handoff()`，它會建立 Handoff 紀錄並觸發自動指派（`assignment.auto_assign`）。
 - 旅程事件掛點：`tags.add_tags`（貼標、轉換）、`conversation.receive`（follow）、`campaigns._log`（參加活動）、`links.attribute`（導流加入）。
@@ -52,7 +55,7 @@
 - 前端 API 錯誤是 `ApiError`（帶 `status`），陣列型的 422 detail 由 `detailText` 轉成「欄位：訊息」，所有頁面共用。排程推播建立失敗時，只有 4xx 能說「沒有建立排程」；5xx、401 或沒有回應要說「不確定是否已建立」，因為後端先 commit 才回應。
 
 ## 驗證
-改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 11 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 90–110 分鐘（202 項，每項約 25–32 秒，依機器負載而定），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。`bash scripts/check-verify.sh --quick --base master` 只跑和改動檔案相關的項目，加上 `#spot:` 抽查項目，約 15–20 分鐘；最後一行是 `PARTIAL`，不算通過。改到測試、`frontend/e2e/`、`scripts/` 或測試、建置設定時，快速模式會拒絕。資源不足（記憶體 commit、fork 失敗、0xC000012D、磁碟）時印 `ENV ERROR` 並停下，被中斷則印 `INTERRUPTED`；兩者都不算結果，排除原因後用 `--resume` 接著跑。同一個 worktree 不要同時跑兩次；開跑前先確認沒有其他 check-verify 行程，同時跑會搶資源而誤判。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
+改完後執行 `bash scripts/verify.sh`，只有最後一行是 `PASS` 才算通過，並用 `verify-project` skill 回報「已驗證」和「未驗證」。它會跑後端測試、檢查遷移、建置前端，並用 Playwright 在真實瀏覽器跑 14 條冒煙測試（`frontend/e2e/`，暫存 SQLite、隨機連接埠）。新機器先跑 `cd frontend && npm ci && npx playwright install chromium`；沒裝會失敗，不會跳過。新增、改名或刪除冒煙測試時，要同步改 `frontend/e2e/expected.json`，否則 `verify.sh` 會失敗。`check-verify.sh` 完整執行約 110–130 分鐘（226 項，每項約 30–34 秒，依機器負載而定），只在改驗證機制時手動跑，也需要主專案的 `frontend/node_modules`。`bash scripts/check-verify.sh --quick --base master` 只跑和改動檔案相關的項目，加上 `#spot:` 抽查項目，約 15–20 分鐘；最後一行是 `PARTIAL`，不算通過。改到測試、`frontend/e2e/`、`scripts/` 或測試、建置設定時，快速模式會拒絕。資源不足（記憶體 commit、fork 失敗、0xC000012D、磁碟）時印 `ENV ERROR` 並停下，被中斷則印 `INTERRUPTED`；兩者都不算結果，排除原因後用 `--resume` 接著跑。同一個 worktree 不要同時跑兩次；開跑前先確認沒有其他 check-verify 行程，同時跑會搶資源而誤判。冒煙測試失敗時，暫存目錄路徑會印在輸出裡，內有截圖和 trace。PostgreSQL 要另外手動跑 `bash scripts/verify-postgres.sh`。
 
 新 clone 要執行 `git config core.hooksPath .githooks` 才會啟用 pre-push 驗證。hook 檢查的是工作目錄，不是要 push 的 commit，所以 push 前工作區要保持乾淨。
 
