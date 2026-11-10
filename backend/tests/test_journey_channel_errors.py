@@ -417,12 +417,16 @@ def test_claiming_a_run_replaces_the_stamp_of_the_previous_owner(client, net, mo
         real(*a, **kw)
         if not seen:
             seen.append(None)
+            with SessionLocal() as db3:
+                owner_stamp.append(db3.scalar(select(JourneyRun.wake_at)))  # what the first worker holds right now
             with SessionLocal() as db2:
                 seen[0] = jr.run_due(db2, now=utcnow() + timedelta(minutes=6))
 
+    owner_stamp = []
     monkeypatch.setattr(conv, "deliver", deliver_then_other_worker)
     tick()
-    assert seen == [1] and len(stamps) == 2 and stamps[0] != stamps[1]
+    assert seen == [1] and len(stamps) == 2
+    assert owner_stamp[0] is not None and stamps[1] != owner_stamp[0]
 
 
 def test_run_due_survives_a_lost_run_and_goes_on_with_the_next_one(client, net, monkeypatch):
