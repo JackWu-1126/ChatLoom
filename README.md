@@ -71,7 +71,7 @@ npm run dev        # http://localhost:5173
 | `CHATLOOM_SCHEDULER_INTERVAL` | 背景排程器幾秒檢查一次。**同時控制**旅程、排程推播和「中斷」標記；設 0 就全部不會自動執行（啟動時會印出警告）。`/api/admin/journeys/run-due` 只處理旅程，不處理排程推播和中斷標記 | `15` |
 | `CHATLOOM_BROADCAST_MAX_LATE_HOURS` | 排程推播的時間過了超過這麼多小時還沒送出（例如服務停機），就不再送出，改標「已錯過」（不會自動重送，也不能取消，需要的話請重新建立）。剛好等於上限仍會送出。合法範圍：大於 0、最小 1 分鐘（約 `0.0167` 小時）且不超過 `87600`（10 年）的數字，可以是小數；**不能用 0 關閉**（0 會讓幾乎所有排程推播變成已錯過），不合法的值會讓程式啟動失敗 | `24` |
 | `CHATLOOM_META_GRAPH_VERSION` | Messenger／Instagram 用的 Graph API 版本（約兩年過期一次） | `v26.0` |
-| `CHATLOOM_ENV` | 設為 `production`（不分大小寫、忽略前後空白）時，拒絕使用開發預設金鑰，也拒絕公開網址的主機是 localhost、127.0.0.1、::1 | `development` |
+| `CHATLOOM_ENV` | 設為 `production`（不分大小寫、忽略前後空白）時，拒絕使用開發預設金鑰，也拒絕公開網址的主機是 localhost、127.0.0.1、::1（含 127.0.0.0/8、127.1、2130706433、0x7f.0.0.1 等簡寫、0.0.0.0、::、::ffff:127.0.0.1、結尾帶點） | `development` |
 | `CHATLOOM_AUTO_MIGRATE` | 啟動時自動執行資料庫遷移（0＝關閉） | `1` |
 
 ## 串接 LINE

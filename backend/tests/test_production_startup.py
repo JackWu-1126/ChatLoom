@@ -68,6 +68,18 @@ def test_development_keeps_the_defaults_working(monkeypatch):
 LOCAL_URLS = [
     "http://localhost", "http://localhost:8000", "https://localhost", "https://localhost:8443", "http://LOCALHOST:8000", "https://LocalHost/",
     "http://127.0.0.1", "http://127.0.0.1:8000", "https://127.0.0.1", "http://[::1]", "http://[::1]:8000", "https://[::1]:8443",
+    # all of 127.0.0.0/8
+    "http://127.0.0.2", "http://127.255.255.254:8000",
+    # inet_aton shorthand: short forms, one integer, hex, octal, mixed
+    "http://127.1", "http://127.0.1", "http://2130706433", "http://0x7f.0.0.1", "http://0177.0.0.1", "http://0x7f000001", "http://127.0x0.0.1:8000",
+    # unspecified
+    "http://0.0.0.0", "http://0.0.0.0:8000", "http://0", "http://[::]", "http://[::]:8000",
+    # IPv6 spellings of ::1 and IPv4-mapped loopback
+    "http://[0:0:0:0:0:0:0:1]", "http://[0000:0000:0000:0000:0000:0000:0000:0001]:8000", "http://[::ffff:127.0.0.1]", "http://[::ffff:7f00:1]", "http://[::ffff:0.0.0.0]",
+    # trailing dot
+    "http://localhost.", "https://localhost.:8443", "http://127.0.0.1.", "http://127.1.:8000",
+    # no scheme
+    "localhost", "localhost:8000", "127.0.0.1:8000", "127.0.0.1", "[::1]:8000", "LOCALHOST:8000", "2130706433:8000",
 ]
 
 
@@ -89,10 +101,19 @@ def test_production_refuses_a_public_url_that_cannot_be_read(monkeypatch, url):
 
 @pytest.mark.parametrize("url", [
     "https://bot.example.com", "https://localhost.example.com", "http://localhost.example.com:8000", "https://127.0.0.1.example.com", "https://mylocalhost.com", "https://[2001:db8::1]:8443",
+    "https://商店.tw", "https://xn--fiq228c.tw", "https://xn--fiq228c.tw:8443/chatloom", "https://bot.example.com/chatloom?x=1", "https://bot.example.com:8443/a/b?next=http://localhost",
+    "https://127.example.com", "https://1password.example.com", "https://0x7f.example.com", "https://203.0.113.5", "https://203.0.113.5:8443/chatloom", "https://app.localhost",
+    "bot.example.com", "bot.example.com:8443", "https://[::ffff:203.0.113.5]", "https://127.0.0.256", "https://127.256.0.1", "https://127.0.0.0.1", "https://0xzz.example.com", "https://128.0.0.1", "https://126.255.255.255", "https://1.1.1.1",
 ])
 def test_production_accepts_real_domains_that_only_look_local(monkeypatch, url):
     production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
     config.check_production_settings()
+
+
+@pytest.mark.parametrize("url", ["", "https://", "/path", "?x=1"])
+def test_urls_without_a_host_are_not_called_local(url):
+    """Current behaviour, kept on purpose: with no host there is nothing to compare, so the check lets it through."""
+    assert config.is_local_url(url) is False
 
 
 @pytest.mark.parametrize("url", LOCAL_URLS)

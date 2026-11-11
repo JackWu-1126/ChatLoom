@@ -1,4 +1,6 @@
+import ipaddress
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -67,10 +69,57 @@ def normalize_env(raw: str) -> str:
     return raw.strip().lower()
 
 
+def _inet_aton(host: str) -> int | None:
+    """Parse an IPv4 address the way inet_aton does (1-4 parts; decimal, 0x hex or 0-prefixed octal; the last part fills the remaining bytes). None when any part is not a number."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    values = []
+    for part in parts:
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", part):
+            values.append(int(part, 16))
+        elif re.fullmatch(r"0[0-7]*", part):
+            values.append(int(part, 8))
+        elif re.fullmatch(r"[1-9][0-9]*", part):
+            values.append(int(part))
+        else:
+            return None
+    *head, last = values
+    if any(v > 255 for v in head) or last >= 256 ** (5 - len(parts)):
+        return None
+    result = last
+    for i, v in enumerate(head):
+        result |= v << (8 * (3 - i))
+    return result
+
+
+def _parse_ip(host: str):
+    """IPv4Address / IPv6Address for a numeric host, None for a name (including non-ASCII domains, which ipaddress rejects with ValueError)."""
+    packed = _inet_aton(host)
+    if packed is not None:
+        return ipaddress.IPv4Address(packed)
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:  # not an IP: an ordinary domain name
+        return None
+
+
 def is_local_url(url: str) -> bool:
-    """True when the host is localhost, 127.0.0.1 or ::1, with any scheme or port (and not a name like localhost.example.com)."""
+    """True when the host is localhost or a loopback/unspecified address, in any spelling: 127.0.0.0/8, inet_aton shorthand (127.1, 2130706433, 0x7f.0.0.1, 0177.0.0.1), 0.0.0.0, [::], [::1] long forms, [::ffff:127.0.0.1], a trailing dot, with or without a scheme or port. Names like localhost.example.com and *.localhost are not matched."""
+    if "://" not in url:
+        url = "//" + url  # "localhost:8000" would otherwise parse "localhost" as a scheme
     host = urlparse(url).hostname  # lower-cased, brackets of [::1] removed; ValueError for a malformed address such as "http://[::1"
-    return host in ("localhost", "127.0.0.1", "::1")
+    if host is None:
+        return False
+    host = host.rstrip(".")
+    if host == "localhost":
+        return True
+    ip = _parse_ip(host)
+    if ip is None:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:  # Python 3.12 reports is_loopback False for these
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
 
 
 # "production" refuses to start with the development defaults above.
