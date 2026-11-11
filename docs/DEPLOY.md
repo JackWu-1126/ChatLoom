@@ -37,7 +37,7 @@ docker compose logs -f app   # 看到 Application startup complete 即完成
 
 打開 `https://你的網域`，用 `CHATLOOM_ADMIN_TOKEN` 建立第一個管理員帳號。
 
-> 正式環境（`CHATLOOM_ENV=production`，compose 已設定）若管理金鑰、簽章金鑰仍是開發預設值，或公開網址是 localhost，app 會拒絕啟動並在 log 中列出要改的設定。
+> 正式環境（`CHATLOOM_ENV=production`，compose 已設定）若管理金鑰、簽章金鑰仍是開發預設值，或公開網址的主機是 localhost、127.0.0.1、::1（http、https、有無連接埠都算；`localhost.example.com` 這種正式網域不受影響），app 會拒絕啟動並在 log 中列出要改的設定。
 > `CHATLOOM_SECRET_KEY` 用來簽活動頁連結與 Meta 驗證權杖，**設定後不要再改**，否則已發出的活動連結、已設定的 Meta webhook 會失效。
 
 ## 串接渠道
