@@ -80,6 +80,8 @@ LOCAL_URLS = [
     "http://localhost.", "https://localhost.:8443", "http://127.0.0.1.", "http://127.1.:8000",
     # no scheme
     "localhost", "localhost:8000", "127.0.0.1:8000", "127.0.0.1", "[::1]:8000", "LOCALHOST:8000", "2130706433:8000",
+    # scheme-relative, "://" only inside the query, surrounding spaces
+    "//localhost", "//localhost:8000", "//127.0.0.1:8000", "localhost:8000/?next=http://x", "127.0.0.1:8000/cb?u=https://a.b", "http://localhost ", " localhost:8000", "\thttp://127.0.0.1\n",
 ]
 
 

@@ -106,8 +106,9 @@ def _parse_ip(host: str):
 
 def is_local_url(url: str) -> bool:
     """True when the host is localhost or a loopback/unspecified address, in any spelling: 127.0.0.0/8, inet_aton shorthand (127.1, 2130706433, 0x7f.0.0.1, 0177.0.0.1), 0.0.0.0, [::], [::1] long forms, [::ffff:127.0.0.1], a trailing dot, with or without a scheme or port. Names like localhost.example.com and *.localhost are not matched."""
-    if "://" not in url:
-        url = "//" + url  # "localhost:8000" would otherwise parse "localhost" as a scheme
+    url = url.strip()
+    if not urlparse(url).netloc:
+        url = "//" + url  # "localhost:8000" would otherwise parse "localhost" as a scheme; urls that already have a host ("http://...", "//...") are left alone
     host = urlparse(url).hostname  # lower-cased, brackets of [::1] removed; ValueError for a malformed address such as "http://[::1"
     if host is None:
         return False
@@ -117,7 +118,7 @@ def is_local_url(url: str) -> bool:
     ip = _parse_ip(host)
     if ip is None:
         return False
-    if ip.version == 6 and ip.ipv4_mapped is not None:  # Python 3.12 reports is_loopback False for these
+    if ip.version == 6 and ip.ipv4_mapped is not None:  # some Python releases before 3.13 report is_loopback False for these (3.12.10 already says True); kept for the older ones
         ip = ip.ipv4_mapped
     return ip.is_loopback or ip.is_unspecified
 
