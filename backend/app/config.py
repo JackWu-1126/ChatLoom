@@ -106,6 +106,7 @@ def _parse_ip(host: str):
 
 def is_local_url(url: str) -> bool:
     """True when the host is localhost or a loopback/unspecified address, in any spelling: 127.0.0.0/8, inet_aton shorthand (127.1, 2130706433, 0x7f.0.0.1, 0177.0.0.1), 0.0.0.0, [::], [::1] long forms, [::ffff:127.0.0.1], a trailing dot, with or without a scheme or port. Names like localhost.example.com and *.localhost are not matched."""
+    _ = urlparse(url).hostname  # parse the raw text once so a malformed one (e.g. "http://[2001:db8::1] ") still raises ValueError, as before the strip below
     url = url.strip()
     if not urlparse(url).netloc:
         url = "//" + url  # "localhost:8000" would otherwise parse "localhost" as a scheme; urls that already have a host ("http://...", "//...") are left alone

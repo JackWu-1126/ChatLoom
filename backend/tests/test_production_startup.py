@@ -93,7 +93,10 @@ def test_production_refuses_every_form_of_a_local_public_url(monkeypatch, url):
     assert "CHATLOOM_PUBLIC_BASE_URL" in str(err.value)
 
 
-@pytest.mark.parametrize("url", ["http://[::1", "https://[localhost]:8000"])
+@pytest.mark.parametrize("url", [
+    "http://[::1", "https://[localhost]:8000",
+    "http://[2001:db8::1] ", "http://[v1.x] ", "http://[fe80::1%25eth0] ", "ftp://[2001:db8::1] ", "ws://[2001:db8::1] ", "//[2001:db8::1] ", "http://user:pw@[2001:db8::1] ",
+])
 def test_production_refuses_a_public_url_that_cannot_be_read(monkeypatch, url):
     production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
     with pytest.raises(RuntimeError) as err:
