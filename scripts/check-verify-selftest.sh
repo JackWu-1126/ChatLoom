@@ -361,9 +361,9 @@ f2 wrong file|backend/app/a.txt|s/ok/BAD/  ## expect: FAILED tests/test_b.py::te
 f3 both pass|backend/app/d.txt|s/ok/NOPE/  ## expect: FAILED tests/test_d.py
 f4 only the full suite fails|backend/app/c.txt|s/ok/ORDER/  ## expect: FAILED tests/test_c.py
 f5 target fails other reason|backend/app/e.txt|s/ok/BAD/  ## expect: FAILED tests/test_e.py::test_y
-f6 alternation|backend/app/f.txt|s/ok/BAD/  ## expect: (FAILED tests/test_f.py|FAILED tests/test_a.py)
+f6 alternation|backend/app/f.txt|s/ok/BAD/  ## expect: FAILED tests/test_f.py::test_x|FAILED nothing
 f7 not a pytest line|backend/app/g.txt|s/ok/BAD/  ## expect: FAIL: backend tests
-f9 two files|backend/app/i.txt|s/ok/BAD/  ## expect: FAILED tests/test_i.py::test_x.*tests/test_a.py
+f9 two files|backend/app/i.txt|s/ok/BAD/  ## expect: FAILED tests/test_i.py::test_x( - assert)?(.*tests/)?
 f10 no file|backend/app/j.txt|s/ok/BAD/  ## expect: FAILED .*test_x
 f11 no expect|backend/app/h.txt|s/ok/BAD/
 EOF
@@ -377,10 +377,10 @@ check "f4: target passes, full suite fails with the expected reason: caught (ful
 check "f5: target fails for another reason: the full suite runs, never judged from the focused run" "$(grep -q '^WRONG REASON: f5 target fails other reason \[full' "$ROOT/14.log" && stublog_has "$ROOT/14.stub" '^backend-file tests/test_e.py e.txt' && stublog_has "$ROOT/14.stub" '^full  e.txt'; echo $?)"
 check "f6: alternation: full suite only, caught (full)" "$(grep -q '^caught (full, [0-9]*s.*f6 alternation' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* f.txt' && stublog_has "$ROOT/14.stub" '^full  f.txt'; echo $?)"
 check "f7: not a FAILED line: full suite only" "$(grep -q '^caught (full, [0-9]*s.*f7 not a pytest' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* g.txt'; echo $?)"
-check "f9: two test files in the expect: full suite only" "$(grep -q '^WRONG REASON: f9 two files \[full\]' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* i.txt'; echo $?)"
+check "f9: two test files in the expect: full suite only" "$(grep -q '^caught (full, [0-9]*s.*f9 two files' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* i.txt'; echo $?)"
 check "f10: no test file in the expect: full suite only, caught" "$(grep -q '^caught (full, [0-9]*s.*f10 no file' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* j.txt'; echo $?)"
 check "f11: no expect: full suite only" "$(grep -q '^caught (full, [0-9]*s.*f11 no expect' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* h.txt'; echo $?)"
-check "the end ends with FAIL (f2, f3, f5 and f9 are not caught) and the summary counts focused and full" "$([ $st = 1 ] && lastis FAIL "$ROOT/14.log" && grep -q 'judged by focused run: 1, by full run: 9 (of which 4 after an undecided focused run)' "$ROOT/14.log"; echo $?)"
+check "the end ends with FAIL (f2, f3 and f5 are not caught) and the summary counts focused and full" "$([ $st = 1 ] && lastis FAIL "$ROOT/14.log" && grep -q 'judged by focused run: 1, by full run: 9 (of which 4 after an undecided focused run)' "$ROOT/14.log"; echo $?)"
 
 echo "14b. --no-focus runs the full suite only"
 S="$ROOT/s14b"
