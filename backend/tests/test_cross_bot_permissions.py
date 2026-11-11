@@ -10,6 +10,8 @@ from .test_broadcasts import add_contact, future, iso, post
 from .test_campaigns import redeem_setup, say, session, token_from
 from .test_flows import make_bot
 
+pytestmark = pytest.mark.usefixtures("cheap_password_hash")  # logins still verify the stored hash; only the scrypt cost is lower
+
 
 def build_world(client, bot, tag):
     """One resource of every scoped kind inside `bot`; returns {path_param: id}."""

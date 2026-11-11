@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 PRODUCT_NAME = "ChatLoom"
 
@@ -60,8 +61,20 @@ BROADCAST_MAX_LATE_HOURS = _max_late_hours()
 META_GRAPH_BASE = os.environ.get("CHATLOOM_META_GRAPH_BASE", "https://graph.facebook.com").rstrip("/")
 META_GRAPH_VERSION = os.environ.get("CHATLOOM_META_GRAPH_VERSION", "v26.0")
 
+
+def normalize_env(raw: str) -> str:
+    """Case and surrounding spaces do not matter: " Production " is production."""
+    return raw.strip().lower()
+
+
+def is_local_url(url: str) -> bool:
+    """True when the host is localhost, 127.0.0.1 or ::1, with any scheme or port (and not a name like localhost.example.com)."""
+    host = urlparse(url).hostname  # lower-cased, brackets of [::1] removed; ValueError for a malformed address such as "http://[::1"
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 # "production" refuses to start with the development defaults above.
-ENV = os.environ.get("CHATLOOM_ENV", "development")
+ENV = normalize_env(os.environ.get("CHATLOOM_ENV", "development"))
 
 
 def check_production_settings() -> None:
@@ -72,7 +85,11 @@ def check_production_settings() -> None:
         problems.append("CHATLOOM_ADMIN_TOKEN")
     if SECRET_KEY == "dev-secret-key":
         problems.append("CHATLOOM_SECRET_KEY")
-    if PUBLIC_BASE_URL.startswith("http://localhost"):
+    try:
+        local = is_local_url(PUBLIC_BASE_URL)
+    except ValueError:  # cannot be read as an address at all
+        local = True
+    if local:
         problems.append("CHATLOOM_PUBLIC_BASE_URL")
     if problems:
         raise RuntimeError("Production needs these settings changed from their development defaults: " + ", ".join(problems))

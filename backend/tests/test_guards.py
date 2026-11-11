@@ -15,6 +15,8 @@ from .test_accounts import add_user, bearer, reset_login_limits, setup_admin  # 
 from .test_campaigns import create, redeem_setup, say, session, texts, token_from, welcome_with
 from .test_flows import make_bot
 
+pytestmark = pytest.mark.usefixtures("cheap_password_hash")  # logins still verify the stored hash; only the scrypt cost is lower
+
 # ---- 2. a marketer cannot change channel secrets ---------------------------------------------------------------
 
 SECRET_FIELDS = ("line_channel_secret", "line_access_token", "meta_page_token", "meta_app_secret")

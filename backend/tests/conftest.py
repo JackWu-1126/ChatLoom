@@ -33,3 +33,22 @@ def fresh_db():
 @pytest.fixture
 def client():
     return TestClient(app)
+
+
+@pytest.fixture
+def cheap_password_hash(monkeypatch):
+    """Hash passwords with a tiny scrypt cost (same stored format, so auth.verify_password still checks them for real).
+
+    Opt-in per test module (`pytestmark = pytest.mark.usefixtures("cheap_password_hash")`); tests of the hash format or strength must not use it.
+    """
+    import hashlib
+    import secrets
+
+    from app import auth
+
+    def cheap(password: str) -> str:
+        salt = secrets.token_bytes(16)
+        digest = hashlib.scrypt(password.encode(), salt=salt, n=2**4, r=8, p=1, dklen=32)
+        return f"scrypt$16$8$1${salt.hex()}${digest.hex()}"
+
+    monkeypatch.setattr(auth, "hash_password", cheap)
