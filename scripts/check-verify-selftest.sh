@@ -27,7 +27,8 @@ make_stub() {
     cp "$REAL" scripts/check-verify.sh
     echo dep >frontend/node_modules/x.txt; echo k >frontend/keep.txt; echo node_modules/ >.gitignore
     echo ok >a.txt; echo ok >b.txt; echo ok >c.txt; echo ok >d.txt
-    mkdir -p backend/tests frontend/e2e .githooks
+    mkdir -p backend/tests backend/app frontend/e2e .githooks
+    for t in a b c d e f g h i j; do echo ok >"backend/app/$t.txt"; echo x >"backend/tests/test_$t.py"; done
     for f in backend/tests/t.py "backend/tests/測試.py" frontend/e2e/s.ts scripts/other.sh backend/conftest.py backend/pytest.ini backend/pyproject.toml \
              backend/setup.cfg backend/tox.ini backend/requirements.txt .githooks/pre-push pytest.ini tox.ini setup.cfg pyproject.toml conftest.py; do
       echo x >"$f"
@@ -36,6 +37,22 @@ make_stub() {
 #!/usr/bin/env bash
 cd "$(dirname "$0")/.."
 s="$(mktemp -d)"; echo x >"$s/leak.txt"
+# 假的後端測試：backend/tests/test_X.py 讀 backend/app/X.txt；含 BAD 就失敗，含 ORDER 只在整套（不是單檔）失敗。
+mutated=""
+for f in backend/app/*.txt; do [ -f "$f" ] && grep -Eq 'BAD|ORDER|NOPE' "$f" && mutated="$mutated$(basename "$f") "; done
+[ -n "${STUB_LOG:-}" ] && echo "${VERIFY_ONLY:-full} ${VERIFY_FOCUS_FILE:-} $mutated" >>"$STUB_LOG"
+fake_test() { # tests/test_X.py, full|focus
+  local t="${1#tests/test_}"; t="${t%.py}"; local f="backend/app/$t.txt"
+  if grep -q BAD "$f"; then echo "FAILED tests/test_$t.py::test_x - assert"; return 1; fi
+  if [ "$2" = full ] && grep -q ORDER "$f"; then echo "FAILED tests/test_$t.py::test_x - order"; return 1; fi
+  return 0
+}
+if [ "${VERIFY_ONLY:-}" = backend-file ]; then
+  if [ -n "${STUB_FENV:-}" ] && grep -q BAD backend/app/b.txt; then echo "bash: fork: retry: Resource temporarily unavailable"; echo "FAIL: backend tests"; exit 1; fi
+  fake_test "$VERIFY_FOCUS_FILE" focus || { echo "FAIL: backend tests"; exit 1; }
+  echo "PARTIAL: backend-file steps only"; exit 0
+fi
+for tf in backend/tests/test_*.py; do fake_test "tests/$(basename "$tf")" full || { echo "FAIL: backend tests"; exit 1; }; done
 [ -n "${STUB_STRAY:-}" ] && echo junk >stray.txt
 if [ -n "${STUB_DIRTY:-}" ] && grep -q BAD a.txt; then echo junk >>d.txt; fi
 if grep -q ENVX b.txt && [ -n "${STUB_ENV:-}" ]; then echo "bash: fork: retry: Resource temporarily unavailable"; echo "FAIL: backend tests"; exit 1; fi
@@ -329,6 +346,78 @@ run "$S" "$ROOT/13.log"; st=$?
 check "the non-matching item is NOT APPLIED (not MISSED)" "$(grep -q '^NOT APPLIED: m5 crlf no match' "$ROOT/13.log" && ! grep -q 'MISSED: m5' "$ROOT/13.log"; echo $?)"
 check "the matching item on the same CRLF file is caught" "$(grep -q '^caught.*m1 bad a' "$ROOT/13.log"; echo $?)"
 check "exit 1 and last line FAIL" "$([ $st = 1 ] && lastis FAIL "$ROOT/13.log"; echo $?)"
+
+echo "14. focused run: the target test file first, the full suite whenever the target file cannot decide"
+make_focus_stub() { # dir; mutations on stdin
+  make_stub "$1"
+  cat >"$1/scripts/mutations.txt"
+  (cd "$1" && git add -A && git commit -qm focus) >/dev/null 2>&1
+}
+stublog_has() { grep -Eq "$2" "$1"; } # logfile, regex
+S="$ROOT/s14"
+make_focus_stub "$S" <<'EOF'
+f1 target fails|backend/app/b.txt|s/ok/BAD/  ## expect: FAILED tests/test_b.py::test_x
+f2 wrong file|backend/app/a.txt|s/ok/BAD/  ## expect: FAILED tests/test_b.py::test_x
+f3 both pass|backend/app/d.txt|s/ok/NOPE/  ## expect: FAILED tests/test_d.py
+f4 only the full suite fails|backend/app/c.txt|s/ok/ORDER/  ## expect: FAILED tests/test_c.py
+f5 target fails other reason|backend/app/e.txt|s/ok/BAD/  ## expect: FAILED tests/test_e.py::test_y
+f6 alternation|backend/app/f.txt|s/ok/BAD/  ## expect: (FAILED tests/test_f.py|FAILED tests/test_a.py)
+f7 not a pytest line|backend/app/g.txt|s/ok/BAD/  ## expect: FAIL: backend tests
+f9 two files|backend/app/i.txt|s/ok/BAD/  ## expect: FAILED tests/test_i.py::test_x.*tests/test_a.py
+f10 no file|backend/app/j.txt|s/ok/BAD/  ## expect: FAILED .*test_x
+f11 no expect|backend/app/h.txt|s/ok/BAD/
+EOF
+rm -f "$ROOT/14.stub"
+STUB_LOG="$ROOT/14.stub" run "$S" "$ROOT/14.log"; st=$?
+check "f1: caught as focused" "$(grep -q '^caught (focused,.*f1 target fails' "$ROOT/14.log"; echo $?)"
+check "f1: only the target file was run (no full run with b.txt broken)" "$(stublog_has "$ROOT/14.stub" '^backend-file tests/test_b.py b.txt' && ! stublog_has "$ROOT/14.stub" '^full  b.txt'; echo $?)"
+check "f2: target file passes, so the full suite ran and the item is WRONG REASON, not caught" "$(grep -q '^WRONG REASON: f2 wrong file \[full' "$ROOT/14.log" && ! grep -q 'caught.*f2' "$ROOT/14.log" && stublog_has "$ROOT/14.stub" '^backend-file tests/test_b.py a.txt' && stublog_has "$ROOT/14.stub" '^full  a.txt'; echo $?)"
+check "f3: both pass: MISSED, and the full suite really ran" "$(grep -q '^MISSED: f3 both pass \[full' "$ROOT/14.log" && stublog_has "$ROOT/14.stub" '^backend-file tests/test_d.py d.txt' && stublog_has "$ROOT/14.stub" '^full  d.txt'; echo $?)"
+check "f4: target passes, full suite fails with the expected reason: caught (full)" "$(grep -q '^caught (full, after a focused run could not decide.*f4 only the full' "$ROOT/14.log" && stublog_has "$ROOT/14.stub" '^full  c.txt'; echo $?)"
+check "f5: target fails for another reason: the full suite runs, never judged from the focused run" "$(grep -q '^WRONG REASON: f5 target fails other reason \[full' "$ROOT/14.log" && stublog_has "$ROOT/14.stub" '^backend-file tests/test_e.py e.txt' && stublog_has "$ROOT/14.stub" '^full  e.txt'; echo $?)"
+check "f6: alternation: full suite only, caught (full)" "$(grep -q '^caught (full, [0-9]*s.*f6 alternation' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* f.txt' && stublog_has "$ROOT/14.stub" '^full  f.txt'; echo $?)"
+check "f7: not a FAILED line: full suite only" "$(grep -q '^caught (full, [0-9]*s.*f7 not a pytest' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* g.txt'; echo $?)"
+check "f9: two test files in the expect: full suite only" "$(grep -q '^WRONG REASON: f9 two files \[full\]' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* i.txt'; echo $?)"
+check "f10: no test file in the expect: full suite only, caught" "$(grep -q '^caught (full, [0-9]*s.*f10 no file' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* j.txt'; echo $?)"
+check "f11: no expect: full suite only" "$(grep -q '^caught (full, [0-9]*s.*f11 no expect' "$ROOT/14.log" && ! stublog_has "$ROOT/14.stub" '^backend-file .* h.txt'; echo $?)"
+check "the end ends with FAIL (f2, f3, f5 and f9 are not caught) and the summary counts focused and full" "$([ $st = 1 ] && lastis FAIL "$ROOT/14.log" && grep -q 'judged by focused run: 1, by full run: 9 (of which 4 after an undecided focused run)' "$ROOT/14.log"; echo $?)"
+
+echo "14b. --no-focus runs the full suite only"
+S="$ROOT/s14b"
+make_focus_stub "$S" <<'EOF'
+f1 target fails|backend/app/b.txt|s/ok/BAD/  ## expect: FAILED tests/test_b.py::test_x
+EOF
+rm -f "$ROOT/14b.stub"
+STUB_LOG="$ROOT/14b.stub" run "$S" "$ROOT/14b.log" --no-focus; st=$?
+check "caught (full), no backend-file run, PASS" "$([ $st = 0 ] && grep -q '^caught (full,' "$ROOT/14b.log" && ! grep -q '^backend-file' "$ROOT/14b.stub" && lastis PASS "$ROOT/14b.log"; echo $?)"
+
+echo "14c. an environment problem in the focused run is ENV ERROR, not a verdict, and the full suite is not run instead"
+S="$ROOT/s14c"
+make_focus_stub "$S" <<'EOF'
+f1 target fails|backend/app/b.txt|s/ok/BAD/  ## expect: FAILED tests/test_b.py::test_x
+EOF
+rm -f "$ROOT/14c.stub"
+STUB_FENV=1 STUB_LOG="$ROOT/14c.stub" run "$S" "$ROOT/14c.log"; st=$?
+check "exit 2, last line ENV ERROR, names the item" "$([ $st = 2 ] && [ "$(last "$ROOT/14c.log")" = "ENV ERROR" ] && grep -q 'f1 target fails' "$ROOT/14c.log"; echo $?)"
+check "no full run happened with the mutation applied" "$(! stublog_has "$ROOT/14c.stub" '^full  b.txt'; echo $?)"
+check "the item is not saved as a result" "$(! grep -q '^f1' "$(state_dir "$S")/results"; echo $?)"
+
+echo "15. a list file with CRLF stops everything before the copy is built"
+S="$ROOT/s15"; make_stub "$S"
+printf 'm9 crlf|a.txt|s/ok/BAD/\r\n' >>"$S/scripts/mutations.txt"
+(cd "$S" && git add -A && git commit -qm crlf) >/dev/null 2>&1
+run "$S" "$ROOT/15.log"; st=$?
+check "exit 2, last line ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/15.log")" = "ENV ERROR" ]; echo $?)"
+check "names the file and the line number" "$(grep -q 'scripts/mutations.txt line 5 ' "$ROOT/15.log"; echo $?)"
+check "nothing was started (no copy, no baseline, nothing left in the temp root)" "$(! grep -Eq '^(baseline|copy built|node_modules copied)' "$ROOT/15.log" && [ "$(tmp_entries "$S")" = 0 ]; echo $?)"
+run "$S" "$ROOT/15b.log" --resume; st=$?
+check "--resume stops the same way" "$([ $st = 2 ] && [ "$(last "$ROOT/15b.log")" = "ENV ERROR" ]; echo $?)"
+run "$S" "$ROOT/15c.log" --quick --list; st=$?
+check "--quick --list stops the same way" "$([ $st = 2 ] && [ "$(last "$ROOT/15c.log")" = "ENV ERROR" ]; echo $?)"
+S="$ROOT/s15b"; make_stub "$S"
+printf 'x\r\n' >"$S/scripts/other.txt"
+run "$S" "$ROOT/15d.log"; st=$?
+check "another scripts/*.txt with CRLF stops too and is named" "$([ $st = 2 ] && grep -q 'scripts/other.txt line 1 ' "$ROOT/15d.log" && [ "$(last "$ROOT/15d.log")" = "ENV ERROR" ]; echo $?)"
 
 if [ "$fails" -gt 0 ]; then
   echo "FAIL: $fails check(s) failed"

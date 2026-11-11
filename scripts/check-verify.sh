@@ -7,6 +7,7 @@
 #         --base REF                              快速模式的比較基底（預設 master 與 HEAD 的 merge-base）。
 #         --allow-unmapped                        快速模式遇到對不到任何項目的測試／e2e／scripts 改動時，不要拒絕，改成列為「未覆蓋」。
 #         --list                                  只列出會跑哪些項目和原因，不執行（只用於快速模式）。
+#   --no-focus                                    不要先跑目標測試檔，每個後端項目都直接跑整套（最嚴格；預設會先跑，見下面「先跑目標檔」）。
 #   bash scripts/check-verify.sh --resume         接著上次被中斷（或 ENV ERROR）的那一次跑；commit、mutations.txt、工作目錄、參數都必須和上次相同。
 #
 # 最後一行：
@@ -18,6 +19,11 @@
 #
 # 暫存：這次的所有暫存（副本、node_modules、verify.sh／e2e 的 mktemp）都在同一個 $WORK 底下（TMPDIR 指到 $WORK/tmp），
 #   結束（成功、失敗、Ctrl+C）時整個刪掉。只刪這次自己建立的路徑，不用萬用字元。
+# 先跑目標檔（focused）：後端項目的 expect 若剛好只指向一個 tests/<檔>.py（以 "FAILED tests/" 開頭、沒有 | 交替），
+#   先在副本裡用 VERIFY_ONLY=backend-file 只跑那個檔（verify.sh 用同一個 $PY 與 pytest -q -x）。該檔失敗且 log 符合 expect 就算 caught (focused)；
+#   通過、或失敗但不符合 expect，一律再跑完整 verify.sh 才判定（MISSED／WRONG REASON／caught）；環境問題照舊印 ENV ERROR 停下。
+#   focused 只會把「整套的第一個失敗符合 expect」放寬為「目標檔的第一個失敗符合 expect」；--no-focus 可關掉。
+# 開跑前會檢查 mutations.txt 和 scripts/*.txt 有沒有 \r（CRLF）：有就印 ENV ERROR 停下，不建立副本。
 # 前端：副本裡有一份「真的複製」的 node_modules（只複製一次，不用 junction／symlink，所以任何 rm -rf 都碰不到主專案）。
 #   它平常放在 $WORK/nm；只有 baseline 和前端破壞項目（檔案在 frontend/ 底下）才用 mv 換進 $WORK/p/frontend/node_modules，
 #   跑完（或中斷）馬上換回來，所以 rm -rf "$WORK/p" 時裡面永遠沒有 node_modules。
@@ -28,13 +34,14 @@ set -u
 cd "$(dirname "$0")/.."
 
 # 外部環境的值不能影響任何一次執行；只有前端破壞項目由下面的迴圈自己設定。
-unset VERIFY_ONLY
+unset VERIFY_ONLY VERIFY_FOCUS_FILE
 
 MUTATIONS="scripts/mutations.txt"
 
 QUICK=0
 RESUME=0
 LIST=0
+FOCUS=1
 ALLOW_UNMAPPED=0
 BASE_REF=""
 while [ $# -gt 0 ]; do
@@ -42,9 +49,10 @@ while [ $# -gt 0 ]; do
     --quick) QUICK=1 ;;
     --resume) RESUME=1 ;;
     --list) LIST=1 ;;
+    --no-focus) FOCUS=0 ;;
     --allow-unmapped) ALLOW_UNMAPPED=1 ;;
     --base) shift; BASE_REF="${1:-}"; [ -n "$BASE_REF" ] || { echo "FAIL: --base needs a ref"; exit 1; } ;;
-    -h|--help) sed -n 2,28p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,35p "$0"; exit 0 ;;
     *) echo "FAIL: unknown argument: $1 (see --help)"; exit 1 ;;
   esac
   shift
@@ -58,6 +66,18 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "FAIL: not a git repository"
   exit 1
 fi
+
+# 清單檔含 \r 時 sed 和 expect 都會對不上（曾經 274 項全部誤判）：在做任何事之前就停下。
+for listfile in "$MUTATIONS" scripts/*.txt; do
+  [ -f "$listfile" ] || continue
+  # 先用 tr 把 \r 換成 \001：Git Bash 的 grep $'\r' 會變成空樣式而全部命中，awk 直接讀檔又會吃掉 \r。
+  crline="$(tr '\r' '\001' <"$listfile" | awk '/\001/ { print NR; exit }')"
+  if [ -n "$crline" ]; then
+    echo "ENV ERROR: $listfile line $crline contains a carriage return (CRLF); fix the line endings (LF only) and run again. Nothing was started."
+    echo "ENV ERROR"
+    exit 2
+  fi
+done
 
 # 副本不含被忽略的 .venv、node_modules，verify.sh 可以用這個路徑找到主專案的環境
 VERIFY_SOURCE_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -216,7 +236,7 @@ fingerprint() {
   {
     echo "head $(git rev-parse HEAD)"
     echo "mutations $(sha1sum <"$MUTATIONS" | cut -d' ' -f1)"
-    echo "mode quick=$QUICK base=${BASE_SHA:-} allow=$ALLOW_UNMAPPED"
+    echo "mode quick=$QUICK base=${BASE_SHA:-} allow=$ALLOW_UNMAPPED focus=$FOCUS"
     echo "tree"
     tree_files | xargs -0 sha1sum | LC_ALL=C sort -k2
   } | sha1sum | cut -d' ' -f1
@@ -326,6 +346,27 @@ env_reason() { # status logfile
   return 1
 }
 
+# 一次 verify.sh 失敗後的環境判斷（focused 和完整共用）；是環境問題就印出並停下。
+stop_if_env() { # status logfile item-name
+  local reason
+  if [ "$1" -ne 0 ] && reason="$(env_reason "$1" "$2")"; then
+    tail -n 8 "$2" | sed 's/^/    /'
+    if [ "$reason" = NOFAIL ]; then env_error_nofail "$3" "$2"; fi
+    env_error "while running \"$3\": $reason"
+  fi
+}
+
+# expect 剛好指向一個後端測試檔時印出 tests/<檔>.py，否則回傳 1（交替、多檔、零檔、非 pytest 的 FAILED 行都不算）。
+focus_target() { # expect
+  local e="$1" t
+  case "$e" in *"|"*) return 1 ;; esac
+  case "$e" in "FAILED tests/"*) ;; *) return 1 ;; esac
+  [ "$(printf '%s' "$e" | grep -o 'tests/' | wc -l | tr -d ' ')" = 1 ] || return 1
+  t="$(printf '%s' "$e" | grep -Eo '^FAILED tests/[A-Za-z0-9_]+\.py' | sed 's/^FAILED //')"
+  [ -n "$t" ] || return 1
+  printf '%s' "$t"
+}
+
 # ---------------------------------------------------------------- 副本
 EXPECTED="$WORK/expected.txt"
 MANIFEST_BASE="$WORK/manifest.base"
@@ -433,6 +474,9 @@ ran=0
 missed=0
 caught=0
 skipped=0
+n_focused=0
+n_full=0
+n_refull=0
 LAST_FILE=""
 RUN_START=$SECONDS
 for i in "${ORDER[@]}"; do
@@ -467,37 +511,57 @@ for i in "${ORDER[@]}"; do
     missed=$((missed + 1)); printf '%s\t%s\n' "$name" "not-applied" >>"$RESULTS"
     continue
   fi
-  if [ "$frontend" = 1 ]; then
-    with_nm
-    export VERIFY_ONLY=frontend
-  else
-    unset VERIFY_ONLY
+  # 先跑目標檔（只限後端項目、expect 剛好指向一個測試檔）。只有「失敗且符合 expect」才能直接算 caught，其餘一律再跑整套。
+  mode=full; refocus=0
+  if [ "$FOCUS" = 1 ] && [ "$frontend" = 0 ] && [ -n "$expect" ] && ftarget="$(focus_target "$expect")" && [ -f "$WORK/p/backend/$ftarget" ]; then
+    START=$SECONDS
+    (cd "$WORK/p" && VERIFY_ONLY=backend-file VERIFY_FOCUS_FILE="$ftarget" bash scripts/verify.sh) >"$WORK/focus.log" 2>&1
+    fstatus=$?
+    fsecs=$((SECONDS - START))
+    stop_if_env "$fstatus" "$WORK/focus.log" "$name"
+    if [ "$fstatus" -ne 0 ] && grep -Eq -- "$expect" "$WORK/focus.log"; then
+      mode=focused; status=$fstatus; secs=$fsecs
+      cp -f "$WORK/focus.log" "$WORK/run.log"
+    else
+      refocus=1 # 目標檔通過，或失敗但原因不符：不能憑它下結論，回頭跑整套
+    fi
   fi
-  START=$SECONDS
-  (cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/run.log" 2>&1
-  status=$?
-  secs=$((SECONDS - START))
-  unset VERIFY_ONLY
-  release_nm
-  if [ "$status" -ne 0 ] && reason="$(env_reason "$status" "$WORK/run.log")"; then
-    tail -n 8 "$WORK/run.log" | sed 's/^/    /'
-    if [ "$reason" = NOFAIL ]; then env_error_nofail "$name" "$WORK/run.log"; fi
-    env_error "while running \"$name\": $reason"
+  if [ "$mode" = full ]; then
+    if [ "$frontend" = 1 ]; then
+      with_nm
+      export VERIFY_ONLY=frontend
+    else
+      unset VERIFY_ONLY
+    fi
+    START=$SECONDS
+    (cd "$WORK/p" && bash scripts/verify.sh) >"$WORK/run.log" 2>&1
+    status=$?
+    secs=$((SECONDS - START))
+    unset VERIFY_ONLY
+    release_nm
+    stop_if_env "$status" "$WORK/run.log" "$name"
+  fi
+  label="$mode"
+  if [ "$mode" = focused ]; then
+    n_focused=$((n_focused + 1))
+  else
+    n_full=$((n_full + 1))
+    [ "$refocus" = 1 ] && { n_refull=$((n_refull + 1)); label="full, after a focused run could not decide"; }
   fi
   if [ "$status" -eq 0 ]; then
-    echo "MISSED: $name"
+    echo "MISSED: $name [$label]"
     missed=$((missed + 1)); printf '%s\t%s\n' "$name" "missed" >>"$RESULTS"
   elif [ -n "$expect" ] && ! grep -Eq -- "$expect" "$WORK/run.log"; then
-    echo "WRONG REASON: $name (failed, but the log does not match: $expect) ::"
+    echo "WRONG REASON: $name [$label] (failed, but the log does not match: $expect) ::"
     tail -n 8 "$WORK/run.log" | sed 's/^/    /'
     missed=$((missed + 1)); printf '%s\t%s\n' "$name" "wrong-reason" >>"$RESULTS"
   else
-    echo "caught (${secs}s, reset ${T_RESET}s): $name :: $(grep -E '^FAIL' "$WORK/run.log" | tail -n 1)${expect:+ [matched: $expect]}"
+    echo "caught ($label, ${secs}s, reset ${T_RESET}s): $name :: $(grep -E '^FAIL' "$WORK/run.log" | tail -n 1)${expect:+ [matched: $expect]}"
     caught=$((caught + 1)); printf '%s\t%s\n' "$name" "caught" >>"$RESULTS"
   fi
   clear_tmp
 done
-echo "mutation loop: ${ran} run, ${skipped} already done, in $((SECONDS - RUN_START))s; reset fallbacks: $RESET_FALLBACKS"
+echo "mutation loop: ${ran} run, ${skipped} already done, in $((SECONDS - RUN_START))s; reset fallbacks: $RESET_FALLBACKS; judged by focused run: ${n_focused}, by full run: ${n_full} (of which ${n_refull} after an undecided focused run)"
 
 rm -f "$STATE_DIR/fingerprint" "$RESULTS"
 if [ "$missed" -gt 0 ]; then
