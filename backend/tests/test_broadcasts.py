@@ -535,7 +535,7 @@ def test_prepare_database_on_pre_migration_database(tmp_path):
     assert "scheduled_at" in {c["name"] for c in insp.get_columns("broadcasts")}
     assert "ix_broadcasts_scheduled_at" in {i["name"] for i in insp.get_indexes("broadcasts")}
     with check.connect() as c:
-        assert c.execute(text("select version_num from alembic_version")).scalar() == "0004"
+        assert c.execute(text("select version_num from alembic_version")).scalar() == "0005"
     check.dispose()
 
 
