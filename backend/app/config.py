@@ -104,17 +104,21 @@ def _parse_ip(host: str):
         return None
 
 
-def is_local_url(url: str) -> bool:
-    """True when the host is localhost or a loopback/unspecified address, in any spelling: 127.0.0.0/8, inet_aton shorthand (127.1, 2130706433, 0x7f.0.0.1, 0177.0.0.1), 0.0.0.0, [::], [::1] long forms, [::ffff:127.0.0.1], a trailing dot, with or without a scheme or port. Names like localhost.example.com and *.localhost are not matched."""
+def is_local_or_hostless_url(url: str) -> bool:
+    """True when the url cannot be a public address: the host is localhost, any *.localhost name (RFC 6761 resolves them to this machine), or a loopback/unspecified address in any spelling (127.0.0.0/8, inet_aton shorthand such as 127.1, 2130706433, 0x7f.0.0.1, 0177.0.0.1, 0.0.0.0, [::], [::1] long forms, [::ffff:127.0.0.1]); a trailing dot, case, scheme, port and path make no difference. Also True when there is no host at all (empty, spaces, "https://", "/path", "?x=1", "http:///x", or a host that is only dots such as "http://./"). Names like localhost.example.com and mylocalhost.com are not matched."""
     _ = urlparse(url).hostname  # parse the raw text once so a malformed one (e.g. "http://[2001:db8::1] ") still raises ValueError, as before the strip below
     url = url.strip()
     if not urlparse(url).netloc:
+        if url.startswith("//") or re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", url):
+            return True  # "https://", "http:///x": an empty authority, no host
         url = "//" + url  # "localhost:8000" would otherwise parse "localhost" as a scheme; urls that already have a host ("http://...", "//...") are left alone
     host = urlparse(url).hostname  # lower-cased, brackets of [::1] removed; ValueError for a malformed address such as "http://[::1"
     if host is None:
-        return False
+        return True  # "", "/path", "?x=1": no host
     host = host.rstrip(".")
-    if host == "localhost":
+    if not host:
+        return True  # "http://./", "http://../": only dots
+    if host == "localhost" or host.endswith(".localhost"):
         return True
     ip = _parse_ip(host)
     if ip is None:
@@ -137,7 +141,7 @@ def check_production_settings() -> None:
     if SECRET_KEY == "dev-secret-key":
         problems.append("CHATLOOM_SECRET_KEY")
     try:
-        local = is_local_url(PUBLIC_BASE_URL)
+        local = is_local_or_hostless_url(PUBLIC_BASE_URL)
     except ValueError:  # cannot be read as an address at all
         local = True
     if local:

@@ -107,7 +107,8 @@ def test_production_refuses_a_public_url_that_cannot_be_read(monkeypatch, url):
 @pytest.mark.parametrize("url", [
     "https://bot.example.com", "https://localhost.example.com", "http://localhost.example.com:8000", "https://127.0.0.1.example.com", "https://mylocalhost.com", "https://[2001:db8::1]:8443",
     "https://商店.tw", "https://xn--fiq228c.tw", "https://xn--fiq228c.tw:8443/chatloom", "https://bot.example.com/chatloom?x=1", "https://bot.example.com:8443/a/b?next=http://localhost",
-    "https://127.example.com", "https://1password.example.com", "https://0x7f.example.com", "https://203.0.113.5", "https://203.0.113.5:8443/chatloom", "https://app.localhost",
+    "https://127.example.com", "https://1password.example.com", "https://0x7f.example.com", "https://203.0.113.5", "https://203.0.113.5:8443/chatloom",
+    "https://localhost-app.example.com", "https://app.localhost.example.com", "https://notlocalhost.com", "https://localhost.com", "https://a.localhost.example.com:8443/x?y=1",
     "bot.example.com", "bot.example.com:8443", "https://[::ffff:203.0.113.5]", "https://127.0.0.256", "https://127.256.0.1", "https://127.0.0.0.1", "https://0xzz.example.com", "https://128.0.0.1", "https://126.255.255.255", "https://1.1.1.1",
 ])
 def test_production_accepts_real_domains_that_only_look_local(monkeypatch, url):
@@ -115,13 +116,40 @@ def test_production_accepts_real_domains_that_only_look_local(monkeypatch, url):
     config.check_production_settings()
 
 
-@pytest.mark.parametrize("url", ["", "https://", "/path", "?x=1"])
-def test_urls_without_a_host_are_not_called_local(url):
-    """Current behaviour, kept on purpose: with no host there is nothing to compare, so the check lets it through."""
-    assert config.is_local_url(url) is False
+LOCALHOST_SUBDOMAIN_URLS = [
+    "https://app.localhost", "http://app.localhost:8000", "app.localhost", "app.localhost:8000/x", "//app.localhost", "https://APP.LOCALHOST", "https://App.LocalHost:8443/a?b=1",
+    "https://a.b.localhost", "https://a.b.localhost.", "a.b.localhost.:8000", "http://.localhost", "https://xn--fiq228c.localhost", "https://商店.localhost",
+]
+HOSTLESS_URLS = [
+    "", "   ", "\t\n", "https://", "http://", "/path", "?x=1", "http:///x", "https:///a/b?c=1", "///x", "#frag", ":8000", "http://:8000",
+    # a host that is only dots
+    "http://./", "http://../", "http://.", "http://...:8000/x", ".", "..:8000",
+]
 
 
-@pytest.mark.parametrize("url", LOCAL_URLS)
+@pytest.mark.parametrize("url", LOCALHOST_SUBDOMAIN_URLS)
+def test_production_refuses_localhost_subdomains(monkeypatch, url):
+    production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
+    with pytest.raises(RuntimeError) as err:
+        config.check_production_settings()
+    assert "CHATLOOM_PUBLIC_BASE_URL" in str(err.value)
+
+
+@pytest.mark.parametrize("url", HOSTLESS_URLS)
+def test_production_refuses_a_public_url_without_a_host(monkeypatch, url):
+    production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
+    with pytest.raises(RuntimeError) as err:
+        config.check_production_settings()
+    assert "CHATLOOM_PUBLIC_BASE_URL" in str(err.value)
+
+
+@pytest.mark.parametrize("url", ["https://mylocalhost.com", "https://notlocalhost.com", "https://xlocalhost", "http://mylocalhost:8000", "mylocalhost.com", "https://localhost-app.example.com"])
+def test_production_accepts_names_that_only_end_in_the_letters_localhost(monkeypatch, url):
+    production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
+    config.check_production_settings()
+
+
+@pytest.mark.parametrize("url", LOCAL_URLS + LOCALHOST_SUBDOMAIN_URLS + HOSTLESS_URLS)
 def test_development_accepts_local_urls(monkeypatch, url):
     production(monkeypatch, CHATLOOM_PUBLIC_BASE_URL=url)
     monkeypatch.setattr(config, "ENV", "development")
