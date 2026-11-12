@@ -68,11 +68,13 @@ def claim(db: Session, bot_id: int, channel: str, raw_key: str, now: datetime | 
     key = store_key(raw_key)
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     values = dict(bot_id=bot_id, channel=channel, event_key=key, status="processing", claimed_at=now)
-    result = db.execute(insert(InboundEvent).values(**values).on_conflict_do_nothing(index_elements=["bot_id", "channel", "event_key"]))
+    # RETURNING yields a row only when the insert happened; rowcount is not reliable for this statement on every driver.
+    stmt = insert(InboundEvent).values(**values).on_conflict_do_nothing(index_elements=["bot_id", "channel", "event_key"])
+    inserted = db.execute(stmt.returning(InboundEvent.id)).scalar_one_or_none()
     db.commit()  # the claim must be visible to a concurrent redelivery before the event is handled
     where = (InboundEvent.bot_id == bot_id, InboundEvent.channel == channel, InboundEvent.event_key == key)
-    if result.rowcount == 1:
-        return Claim(db.execute(select(InboundEvent.id).where(*where)).scalar_one(), now)
+    if inserted is not None:
+        return Claim(inserted, now)
 
     row = db.execute(select(InboundEvent.id, InboundEvent.status, InboundEvent.claimed_at).where(*where)).first()
     if row is None or row.status != "processing" or row.claimed_at >= now - LEASE:
