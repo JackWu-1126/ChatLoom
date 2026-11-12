@@ -118,7 +118,9 @@ def is_local_or_hostless_url(url: str) -> bool:
     host = host.rstrip(".")
     if not host:
         return True  # "http://./", "http://../": only dots
-    if host == "localhost" or host.endswith(".localhost"):
+    if host == "localhost":
+        return True
+    if host.endswith(".localhost"):
         return True
     ip = _parse_ip(host)
     if ip is None:
