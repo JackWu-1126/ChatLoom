@@ -14,7 +14,9 @@
 #   PASS      完整模式，全部項目都被抓到。
 #   PARTIAL   快速模式（只跑了部分項目），絕不印 PASS；內容會列出挑了哪些、為什麼。
 #   FAIL      有項目沒被抓到（MISSED／NOT APPLIED／WRONG REASON），或 baseline 不過。
-#   ENV ERROR 環境問題（fork 失敗、0xC000012D、磁碟不足、行程被砍…）：不算 caught 也不算 MISSED，已完成的結果存著，用 --resume 接續。
+#   ENV ERROR 環境問題（fork 失敗、0xC000012D、磁碟不足、行程被砍、node/libuv 在建置後當掉…）：不算 caught 也不算 MISSED，已完成的結果存著，用 --resume 接續。
+#             node 當掉只認兩種：libuv assertion（Assertion failed 加 src/win|unix/*.c 路徑），或 "✓ built" 加 verify.sh 印的 "vite build exited with status N"（N>=128 或負值）。
+#             冒煙測試失敗、tsc 錯誤、vite 一般錯誤（N=1）一律不算環境問題。
 #   INTERRUPTED 被 Ctrl+C／終止訊號中斷，同樣可以 --resume。
 #
 # 暫存：這次的所有暫存（副本、node_modules、verify.sh／e2e 的 mktemp）都在同一個 $WORK 底下（TMPDIR 指到 $WORK/tmp），
@@ -342,6 +344,17 @@ env_reason() { # status logfile
   if [ "$status" -ge 128 ]; then echo "verify.sh was killed (exit status $status)"; return 0; fi
   hit="$(grep -Eaoi -m1 -- "$ENV_PATTERN" "$log" 2>/dev/null | head -n 1)"
   if [ -n "$hit" ]; then echo "log contains \"$hit\""; return 0; fi
+  # node/libuv 在 Windows 上建置完成後當掉：A) libuv 內部 assertion（要有 src/win|unix/*.c 路徑，只印 "Assertion failed" 不算）；
+  # B) 有 "✓ built"，且 verify.sh 印出的 "vite build exited with status N" 是異常結束（N >= 128 或負值）。
+  # 冒煙測試、tsc 失敗，或 vite 一般錯誤（N = 1）都不算，照舊比對 expect。
+  hit="$(grep -Eao -m1 -- 'Assertion failed: .*src[\/](win|unix)[\/][A-Za-z0-9_]+\.c' "$log" 2>/dev/null | head -n 1)"
+  if [ -n "$hit" ]; then echo "node/libuv crashed (\"$hit\")"; return 0; fi
+  if grep -aq '✓ built' "$log" 2>/dev/null; then
+    hit="$(grep -Eao '^vite build exited with status -?[0-9]+[[:space:]]*$' "$log" 2>/dev/null | tail -n 1 | grep -Eo -- '-?[0-9]+')"
+    if [ -n "$hit" ] && { [ "$hit" -ge 128 ] || [ "$hit" -lt 0 ]; }; then
+      echo "node crashed after \"built\" (vite build exit status $hit)"; return 0
+    fi
+  fi
   if ! grep -aq '^FAIL' "$log"; then echo NOFAIL; return 0; fi
   return 1
 }

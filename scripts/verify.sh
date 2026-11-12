@@ -70,7 +70,15 @@ frontend_build() {
     npm ci || return 1
   fi
   # 建置完成後，用真實瀏覽器對暫存資料庫的後端跑冒煙測試；瀏覽器沒裝會失敗，不會跳過。
-  npx tsc -b && npx vite build && bash e2e/run.sh
+  # vite 失敗時印一行固定標記和結束碼（check-verify.sh 靠它分辨 node 異常結束與一般建置錯誤）；失敗照樣回傳失敗。
+  npx tsc -b || return 1
+  local vite_status=0
+  npx vite build || vite_status=$?
+  if [ "$vite_status" -ne 0 ]; then
+    echo "vite build exited with status $vite_status"
+    return 1
+  fi
+  bash e2e/run.sh
 }
 
 export -f backend_tests migrations_match_models frontend_build

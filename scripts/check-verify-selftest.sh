@@ -59,6 +59,10 @@ if grep -q ENVX b.txt && [ -n "${STUB_ENV:-}" ]; then echo "bash: fork: retry: R
 if grep -q ENVX b.txt && [ -n "${STUB_KILL:-}" ]; then kill -9 $$; fi
 if grep -q ENVX b.txt && [ -n "${STUB_NOFAIL:-}" ]; then exit 1; fi
 if grep -q ENVX b.txt && [ -n "${STUB_MSG:-}" ]; then echo "$STUB_MSG"; echo "FAIL: backend tests"; exit 1; fi
+if grep -q ENVX b.txt && [ -n "${STUB_FRONT:-}" ]; then printf '%b
+' "$STUB_FRONT"; [ -n "${STUB_FRONT_NOFAIL:-}" ] || echo "FAIL: frontend build"; exit 1; fi
+if [ -n "${STUB_BASEFRONT:-}" ]; then printf '%b
+' "$STUB_BASEFRONT"; echo "FAIL: frontend build"; exit 1; fi
 [ -n "${STUB_RMMARK:-}" ] && rm -f ../.check-verify-work
 if grep -q SLOW c.txt; then sleep "${STUB_SLEEP:-2}"; fi
 if grep -Eq "BAD|ENVX" a.txt b.txt c.txt; then echo "FAIL: backend tests"; exit 1; fi
@@ -155,6 +159,57 @@ done
 S="$ROOT/s3dn"; make_stub "$S"
 STUB_MSG="assertion failed: memory limit setting was ignored; 3 items in 22 seconds" run "$S" "$ROOT/3dn.log"; st=$?
 check "ordinary words about memory do not trigger it (item is caught, run passes)" "$([ $st = 0 ] && lastis PASS "$ROOT/3dn.log"; echo $?)"
+
+echo "3g. node/libuv crash after the build is ENV ERROR; smoke, tsc and ordinary vite failures are not"
+BUILT='(!) Some chunks are larger than 500 kB after minification.
+✓ built in 931ms'
+ASSERT='Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94'
+S="$ROOT/s3g"; make_stub "$S"
+STUB_FRONT="$BUILT
+$ASSERT" run "$S" "$ROOT/3g.log"; st=$?
+check "real libuv assertion log: exit 2, last line ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3g.log")" = "ENV ERROR" ]; echo $?)"
+check "the item is not reported as caught, MISSED or WRONG REASON" "$(! grep -Eq '^(caught.*m2|MISSED: m2|WRONG REASON: m2)' "$ROOT/3g.log"; echo $?)"
+check "results already completed (m1) are kept" "$(grep -q '^m1' "$(state_dir "$S")/results"; echo $?)"
+run "$S" "$ROOT/3g2.log" --resume; st=$?
+check "--resume continues and finishes with PASS" "$([ $st = 0 ] && lastis PASS "$ROOT/3g2.log"; echo $?)"
+S="$ROOT/s3g2"; make_stub "$S"
+STUB_FRONT="$BUILT
+Assertion failed: x, file src/unix/core.c, line 1" run "$S" "$ROOT/3g3.log"; st=$?
+check "unix libuv path is also ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3g3.log")" = "ENV ERROR" ]; echo $?)"
+i=0
+for code in 134 255 -1 -1073740791; do
+  i=$((i + 1)); S="$ROOT/s3h$i"; make_stub "$S"
+  STUB_FRONT="$BUILT
+vite build exited with status $code" run "$S" "$ROOT/3h$i.log"; st=$?
+  check "built + vite exit status $code, no assertion text: ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3h$i.log")" = "ENV ERROR" ]; echo $?)"
+done
+i=0
+for msg in "$BUILT
+vite build exited with status 1"            "$BUILT
+vite build exited with status 127"            "$BUILT
+smoke test 3 failed: expected 1 got 2"            "$BUILT"            "src/App.tsx(3,1): error TS2304: Cannot find name 'x'."            "vite build exited with status 134"            "$BUILT
+Assertion failed: expected 3 got 4, file tests/test_x.py, line 9"            "$BUILT
+Assertion failed: x, file src/foo/bar.c, line 9"            "$BUILT
+Assertion failed"; do
+  i=$((i + 1)); S="$ROOT/s3i$i"; make_stub "$S"
+  STUB_FRONT="$msg" run "$S" "$ROOT/3i$i.log"; st=$?
+  check "not an environment error (item is caught, run passes): $(printf '%b' "$msg" | tail -n 1)" "$([ $st = 0 ] && lastis PASS "$ROOT/3i$i.log"; echo $?)"
+done
+S="$ROOT/s3j"; make_stub "$S"
+STUB_FRONT="$BUILT" STUB_FRONT_NOFAIL=1 run "$S" "$ROOT/3j.log"; st=$?
+check "built, then a silent exit 1 with no FAIL line is still decided as before (NOFAIL ENV ERROR), not by the build text" "$([ $st = 2 ]; echo $?)"
+S="$ROOT/s3k"; make_stub "$S"
+STUB_BASEFRONT="$BUILT
+$ASSERT" run "$S" "$ROOT/3k.log"; st=$?
+check "baseline crash with the libuv assertion: ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3k.log")" = "ENV ERROR" ]; echo $?)"
+S="$ROOT/s3l"; make_stub "$S"
+STUB_BASEFRONT="$BUILT
+vite build exited with status 134" run "$S" "$ROOT/3l.log"; st=$?
+check "baseline crash with the vite status marker: ENV ERROR" "$([ $st = 2 ] && [ "$(last "$ROOT/3l.log")" = "ENV ERROR" ]; echo $?)"
+S="$ROOT/s3m"; make_stub "$S"
+STUB_BASEFRONT="$BUILT
+smoke test 3 failed" run "$S" "$ROOT/3m.log"; st=$?
+check "baseline with a smoke failure after built: FAIL, not ENV ERROR" "$([ $st = 1 ] && grep -q "^FAIL: verify.sh does not pass" "$ROOT/3m.log" && [ "$(last "$ROOT/3m.log")" != "ENV ERROR" ]; echo $?)"
 
 echo "3e. mktemp failing stops at ENV ERROR before anything is deleted"
 for kind in mk-fail mk-empty mk-nodir; do
