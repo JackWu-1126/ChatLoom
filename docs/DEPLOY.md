@@ -72,6 +72,7 @@ docker compose exec -T db pg_restore -U chatloom -d chatloom --clean --if-exists
 
 - `WEB_CONCURRENCY`（預設 2）控制 app 的 worker 數。每個 worker 都會跑旅程排程器；旅程以 `SELECT … FOR UPDATE SKIP LOCKED` 逐筆認領，多個 worker 不會重複推送。
 - 想把排程器獨立出來，可以再加一個 app 服務、設 `CHATLOOM_SCHEDULER_INTERVAL=15`，並把網頁服務設為 `0`。
+- webhook 重送去重：LINE、Messenger／Instagram 重送同一個事件時只處理一次，已處理的事件識別碼記在 `inbound_events`，由排程器清除超過 `CHATLOOM_WEBHOOK_DEDUP_DAYS`（預設 7）天的紀錄；排程器關閉（`CHATLOOM_SCHEDULER_INTERVAL=0`）的環境不會清除，資料表會慢慢變大。
 
 ## 從本機 SQLite 搬到 PostgreSQL
 

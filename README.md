@@ -70,6 +70,7 @@ npm run dev        # http://localhost:5173
 | `CHATLOOM_UTC_OFFSET_HOURS` | 每日次數、簽到換日、旅程「指定時刻」的時區 | `8`（台灣） |
 | `CHATLOOM_SCHEDULER_INTERVAL` | 背景排程器幾秒檢查一次。**同時控制**旅程、排程推播和「中斷」標記；設 0 就全部不會自動執行（啟動時會印出警告）。`/api/admin/journeys/run-due` 只處理旅程，不處理排程推播和中斷標記 | `15` |
 | `CHATLOOM_BROADCAST_MAX_LATE_HOURS` | 排程推播的時間過了超過這麼多小時還沒送出（例如服務停機），就不再送出，改標「已錯過」（不會自動重送，也不能取消，需要的話請重新建立）。剛好等於上限仍會送出。合法範圍：大於 0、最小 1 分鐘（約 `0.0167` 小時）且不超過 `87600`（10 年）的數字，可以是小數；**不能用 0 關閉**（0 會讓幾乎所有排程推播變成已錯過），不合法的值會讓程式啟動失敗 | `24` |
+| `CHATLOOM_WEBHOOK_DEDUP_DAYS` | LINE、Messenger／Instagram 重送同一個事件時只處理一次（只回覆一次、腳本／旅程／活動只走一次）：每個事件的識別碼（LINE 的 `webhookEventId`、Meta 的 `mid`）會記在 `inbound_events`，保留這麼多天後由排程器清除。沒有識別碼的事件不去重。處理中斷（例外）的事件，5 分鐘後的重送會補處理；5 分鐘內的重送一律略過。合法範圍：大於 0、不超過 `36500` 的數字，可以是小數；不合法的值會讓程式啟動失敗 | `7` |
 | `CHATLOOM_META_GRAPH_VERSION` | Messenger／Instagram 用的 Graph API 版本（約兩年過期一次） | `v26.0` |
 | `CHATLOOM_ENV` | 設為 `production`（不分大小寫、忽略前後空白）時，拒絕使用開發預設金鑰，也拒絕公開網址的主機是 localhost、任何 `*.localhost`（如 `app.localhost`，依 RFC 6761 會解析到本機）、127.0.0.1、::1，或網址沒有主機（空白、`https://`、`/path`、主機只剩點）（含 127.0.0.0/8、127.1、2130706433、0x7f.0.0.1 等簡寫、0.0.0.0、::、::ffff:127.0.0.1、結尾帶點） | `development` |
 | `CHATLOOM_AUTO_MIGRATE` | 啟動時自動執行資料庫遷移（0＝關閉） | `1` |

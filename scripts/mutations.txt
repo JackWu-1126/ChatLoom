@@ -330,3 +330,4 @@ webhook dedup: scheduler does not clean up|backend/app/journeys.py|s/           
 webhook dedup: invalid retention accepted|backend/app/config.py|s/    if not (0 < value <= 36500):/    if False:/  ## expect: FAILED tests/test_webhook_dedup.py::test_invalid_dedup_days_stops_startup
 webhook dedup: cleanup ignores the configured retention|backend/app/dedup.py|s/config.WEBHOOK_DEDUP_DAYS if days is None else days/7/  ## expect: FAILED tests/test_webhook_dedup.py::test_cleanup_uses_the_configured_retention
 webhook dedup: lease boundary off by one|backend/app/dedup.py|s/row.claimed_at >= now - LEASE/row.claimed_at > now - LEASE/  ## expect: FAILED tests/test_webhook_dedup.py::test_lease_boundary
+webhook dedup: migration downgrade keeps the table|backend/migrations/versions/0005_inbound_events.py|s/    op.drop_table("inbound_events")/    pass/  ## expect: FAILED tests/test_migrations.py::test_0005_upgrade_and_downgrade_on_sqlite
