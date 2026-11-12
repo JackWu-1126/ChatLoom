@@ -429,6 +429,13 @@ def scheduler_tick(session_factory) -> None:
                 pass
     except Exception:
         log.exception("broadcast scheduler tick failed")
+    try:  # forget handled webhook events after CHATLOOM_WEBHOOK_DEDUP_DAYS
+        from . import dedup
+
+        with session_factory() as db:
+            dedup.cleanup(db)
+    except Exception:
+        log.exception("webhook dedup cleanup failed")
 
 
 def start_scheduler() -> threading.Thread | None:

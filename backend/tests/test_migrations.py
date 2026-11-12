@@ -13,6 +13,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, event, text
 
 import app.db
+import app.models
 
 BACKEND = Path(__file__).resolve().parent.parent
 TS = "2026-01-01 00:00:00.000000"
@@ -35,7 +36,7 @@ SEED = [
 ]
 TABLES = [t for t, _ in SEED]
 
-BOOM_HEADER = 'revision = "0005"\ndown_revision = "0004"\nbranch_labels = None\ndepends_on = None\n'
+BOOM_HEADER = 'revision = "0006"\ndown_revision = "0005"\nbranch_labels = None\ndepends_on = None\n'
 
 
 def _make_engine(path: Path):
@@ -60,10 +61,10 @@ def mig(tmp_path, monkeypatch):
 
 
 def _boom_config(tmp_path, upgrade_body: str) -> Config:
-    """A copy of the migrations (same env.py) plus a revision 0004 whose upgrade fails."""
+    """A copy of the migrations (same env.py) plus a revision 0006 whose upgrade fails."""
     scripts = tmp_path / "migrations"
     shutil.copytree(BACKEND / "migrations", scripts, ignore=shutil.ignore_patterns("__pycache__"))
-    (scripts / "versions" / "0004_boom.py").write_text(
+    (scripts / "versions" / "0006_boom.py").write_text(
         "from alembic import op\n" + BOOM_HEADER + "def upgrade():\n" + upgrade_body + "def downgrade():\n    pass\n"
     )
     bad = Config(str(BACKEND / "alembic.ini"))
@@ -121,7 +122,7 @@ def test_upgrade_from_0001_keeps_child_rows(mig):
     before = _at_0001_with_data(eng, cfg)
     command.upgrade(cfg, "head")
     _assert_preserved(eng, before)
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     _assert_fk_on_everywhere(eng)
 
 
@@ -132,7 +133,7 @@ def test_prepare_database_on_unversioned_legacy_db_keeps_child_rows(mig):
         c.execute(text("DROP TABLE alembic_version"))  # a database made by create_all, before migrations existed
     app.db.prepare_database()
     _assert_preserved(eng, before)
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     _assert_fk_on_everywhere(eng)
 
 
@@ -145,7 +146,7 @@ def test_upgrade_with_idle_caller_connection_keeps_rows_and_restores_fk(mig):
         command.upgrade(cfg, "head")
         cfg.attributes.pop("connection")
         assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1  # same connection, after the migration
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     _assert_preserved(eng, before)
     _assert_fk_on_everywhere(eng)
 
@@ -233,7 +234,7 @@ def test_migration_creating_new_violation_fails_and_rolls_back(mig, tmp_path):
         assert c.execute(text("SELECT count(*) FROM bots")).scalar() == 1  # rolled back
         assert c.execute(text("SELECT count(*) FROM contacts")).scalar() == 1
         assert c.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     _assert_fk_on_everywhere(eng)
 
 
@@ -260,7 +261,7 @@ def test_preexisting_violations_do_not_block_migration_but_warn(mig, caplog):
         assert len(c.exec_driver_sql("PRAGMA foreign_key_check").fetchall()) == 1
     with caplog.at_level("WARNING", logger="alembic.env"):
         command.upgrade(cfg, "head")  # 0002 rebuilds bots/users; the old orphan must not be reported as new
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     assert "already has 1 foreign key violation" in caplog.text
     with eng.connect() as c:
         assert c.execute(text("SELECT count(*) FROM contacts WHERE id = 99")).scalar() == 1  # left alone
@@ -296,7 +297,7 @@ def test_old_violation_in_a_rebuilt_table_is_not_new(mig, tmp_path):
         '        b.alter_column("note", existing_type=sa.Text(), nullable=True)\n',
     )
     command.upgrade(ok, "head")
-    assert _version(eng) == "0005"
+    assert _version(eng) == "0006"
     with eng.connect() as c:
         assert c.execute(text("SELECT count(*) FROM contacts WHERE id = 99")).scalar() == 1
     _assert_fk_on_everywhere(eng)
@@ -394,7 +395,7 @@ def _state(eng) -> dict:
 
 
 def _revision_cfg(tmp_path, revisions: dict) -> tuple:
-    """Copy the migrations and add revisions {"0005": (down, upgrade_body), ...}. Returns (config, rewrite)."""
+    """Copy the migrations and add revisions {"0006": (down, upgrade_body), ...}. Returns (config, rewrite)."""
     scripts = tmp_path / "migrations"
     if not scripts.exists():
         shutil.copytree(BACKEND / "migrations", scripts, ignore=shutil.ignore_patterns("__pycache__"))
@@ -431,16 +432,16 @@ def test_failed_upgrade_restores_schema_version_and_data_and_can_be_rerun(mig, t
     command.upgrade(cfg, "head")
     _seed(eng)
     before = _state(eng)
-    revs = {"0005": ("0004", first)}
+    revs = {"0006": ("0005", first)}
     if second is not None:
-        revs["0006"] = ("0005", second)
+        revs["0007"] = ("0006", second)
     with pytest.raises(RuntimeError, match="boom"):
         command.upgrade(_revision_cfg(tmp_path, revs), "head")
     assert _state(eng) == before  # version, every table/index definition, every row
     assert not [r for r in before["schema"] if "_alembic_tmp" in r[1]]
-    revs["0006" if second is not None else "0005"] = ("0005" if second is not None else "0004", NOOP)
+    revs["0007" if second is not None else "0006"] = ("0006" if second is not None else "0005", NOOP)
     command.upgrade(_revision_cfg(tmp_path, revs), "head")  # the fixed migration runs from a clean state
-    assert _version(eng) == ("0006" if second is not None else "0005")
+    assert _version(eng) == ("0007" if second is not None else "0006")
     _assert_fk_on_everywhere(eng)
 
 
@@ -452,7 +453,7 @@ def test_migrations_run_in_manual_transaction_mode_inside_a_transaction(mig, tmp
         '    raise RuntimeError(f"iso={raw.isolation_level} in_tx={raw.in_transaction}")\n'
     )
     with pytest.raises(RuntimeError, match="iso=None in_tx=True"):
-        command.upgrade(_revision_cfg(tmp_path, {"0005": ("0004", probe)}), "head")
+        command.upgrade(_revision_cfg(tmp_path, {"0006": ("0005", probe)}), "head")
     _assert_fk_on_everywhere(eng)  # also checks isolation_level is back to the default
 
 
@@ -460,12 +461,12 @@ def test_failed_upgrade_of_empty_database_leaves_it_empty_and_can_be_rerun(mig, 
     eng, cfg = mig
     before = _state(eng)
     assert before["schema"] == []
-    bad = _revision_cfg(tmp_path, {"0005": ("0004", BOOM)})
+    bad = _revision_cfg(tmp_path, {"0006": ("0005", BOOM)})
     with pytest.raises(RuntimeError, match="boom"):
         command.upgrade(bad, "head")
     assert _state(eng) == before  # not even alembic_version or the 29 tables
-    command.upgrade(_revision_cfg(tmp_path, {"0005": ("0004", NOOP)}), "head")
-    assert _version(eng) == "0005"
+    command.upgrade(_revision_cfg(tmp_path, {"0006": ("0005", NOOP)}), "head")
+    assert _version(eng) == "0006"
 
 
 def test_failed_downgrade_restores_schema_version_and_data_and_can_be_rerun(mig, tmp_path):
@@ -491,7 +492,7 @@ def test_new_violation_after_leading_ddl_rolls_back_schema_too(mig, tmp_path):
     command.upgrade(cfg, "head")
     _seed(eng)
     before = _state(eng)
-    bad = _revision_cfg(tmp_path, {"0005": ("0004", '    op.drop_table("bots")\n')})  # orphans every child table
+    bad = _revision_cfg(tmp_path, {"0006": ("0005", '    op.drop_table("bots")\n')})  # orphans every child table
     with pytest.raises(RuntimeError, match="new foreign key violation"):
         command.upgrade(bad, "head")
     assert _state(eng) == before  # bots still exists
@@ -570,7 +571,7 @@ def test_0004_upgrade_keeps_rows_and_gives_a_stuck_sending_row_a_progress_time(m
     eng, cfg = mig
     before = _at_0003_with_broadcasts(eng, cfg)
     command.upgrade(cfg, "head")
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     after = _broadcast_rows(eng)
     assert len(after) == len(before) == 5
     for old, new in zip(before, after):  # every old column unchanged
@@ -596,7 +597,7 @@ def test_0004_upgrade_when_the_column_already_exists(mig):
     with eng.begin() as c:
         c.execute(text("ALTER TABLE broadcasts ADD COLUMN progress_at DATETIME"))
     command.upgrade(cfg, "head")
-    assert _version(eng) == "0004"
+    assert _version(eng) == "0005"
     after = _broadcast_rows(eng)
     assert len(after) == len(before)
     assert {r["name"]: r["progress_at"] is not None for r in after} == {"B": False, "stuck": True, "done": False, "later": False, "half": False}
@@ -618,5 +619,48 @@ def test_0004_downgrade_turns_interrupted_into_partial_and_drops_the_column(mig)
         assert by_name[name] == next(r for r in before if r["name"] == name)
     _assert_fk_on_everywhere(eng)
     command.upgrade(cfg, "head")  # and up again
-    assert _version(eng) == "0004" and len(_broadcast_rows(eng)) == len(before)
+    assert _version(eng) == "0005" and len(_broadcast_rows(eng)) == len(before)
     _assert_fk_on_everywhere(eng)
+
+
+# ---- 0005: inbound_events (webhook de-duplication) ---------------------------------------------------------------------
+
+_INBOUND = "INSERT INTO inbound_events (bot_id, channel, event_key, status, claimed_at) VALUES (1, 'line', 'k', 'done', :ts)"
+
+
+def _tables(eng) -> set:
+    with eng.connect() as c:
+        return {r[0] for r in c.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def test_0005_upgrade_and_downgrade_on_sqlite(mig):
+    eng, cfg = mig
+    before = _at_0001_with_data(eng, cfg)
+    command.upgrade(cfg, "0004")
+    assert "inbound_events" not in _tables(eng)
+    command.upgrade(cfg, "head")
+    assert _version(eng) == "0005" and "inbound_events" in _tables(eng)
+    with eng.begin() as c:
+        c.execute(text(_INBOUND), {"ts": TS})
+    with eng.connect() as c:  # the index exists
+        assert "ix_inbound_events_claimed_at" in {r[1] for r in c.exec_driver_sql("PRAGMA index_list(inbound_events)")}
+    with pytest.raises(Exception, match="UNIQUE"):  # and so does the unique key
+        with eng.begin() as c:
+            c.execute(text(_INBOUND), {"ts": TS})
+    _assert_fk_on_everywhere(eng)
+
+    command.downgrade(cfg, "0004")
+    assert _version(eng) == "0004" and "inbound_events" not in _tables(eng)
+    _assert_preserved(eng, before)
+    command.upgrade(cfg, "head")  # and up again
+    assert _version(eng) == "0005" and "inbound_events" in _tables(eng)
+    _assert_fk_on_everywhere(eng)
+
+
+def test_0005_upgrade_when_the_table_already_exists(mig):
+    """A pre-migration development database was completed with create_all before being stamped."""
+    eng, cfg = mig
+    command.upgrade(cfg, "0004")
+    app.models.InboundEvent.__table__.create(eng)
+    command.upgrade(cfg, "head")
+    assert _version(eng) == "0005" and "inbound_events" in _tables(eng)

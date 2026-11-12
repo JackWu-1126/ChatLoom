@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from .. import schemas as s
 from ..channels import meta
 from ..channels.line import LineClient, LineError, to_line_messages, verify_signature
-from .. import links
+from .. import dedup, links
 from ..conversation import get_or_create_contact, receive, record
 from ..db import get_db
 from ..engine import Engine, Inbound
@@ -27,6 +27,19 @@ def _bot(db: Session, bot_id: int) -> Bot:
     if bot is None:
         raise HTTPException(404, "bot not found")
     return bot
+
+
+def _claim(db: Session, bot_id: int, channel: str, key: str | None) -> "dedup.Claim | None | bool":
+    """Claim an event for processing. False = already handled (or being handled): skip it. None = no key, no de-duplication."""
+    if not key:
+        log.info("webhook event without a key on bot %s (%s): not de-duplicated", bot_id, channel)
+        return None
+    return dedup.claim(db, bot_id, channel, key) or False
+
+
+def _finish(db: Session, claim: "dedup.Claim | None") -> None:
+    if claim is not None:
+        dedup.done(db, claim)
 
 
 # ---- LINE ------------------------------------------------------------------
@@ -70,6 +83,9 @@ def _process_line_events(db: Session, bot_id: int, body: bytes, signature: str) 
         ev = _line_inbound(event)
         if not user_id or ev is None:
             continue
+        claim = _claim(db, bot.id, "line", dedup.line_key(event))
+        if claim is False:
+            continue
         contact, created = get_or_create_contact(db, bot, "line", user_id)
         if created or not contact.display_name:
             contact.display_name = client.display_name(user_id)[:100]
@@ -80,6 +96,7 @@ def _process_line_events(db: Session, bot_id: int, body: bytes, signature: str) 
                 client.push(user_id, rest)
         except LineError:
             log.exception("LINE reply failed for bot %s", bot_id)
+        _finish(db, claim)
 
 
 # ---- Messenger / Instagram ---------------------------------------------------
@@ -137,6 +154,9 @@ def _process_meta_events(db: Session, bot_id: int, body: bytes, signature: str) 
             ev = _meta_inbound(event)
             if not sender or ev is None or sender == entry.get("id"):  # skip our own page/account
                 continue
+            claim = _claim(db, bot.id, platform, dedup.meta_key(event))
+            if claim is False:
+                continue
             contact, created = get_or_create_contact(db, bot, platform, sender)
             if created or not contact.display_name:
                 contact.display_name = client.display_name(sender, platform)[:100]
@@ -145,6 +165,7 @@ def _process_meta_events(db: Session, bot_id: int, body: bytes, signature: str) 
                 client.send(sender, meta.to_meta_messages(outs, platform), reply=True)
             except meta.MetaError:
                 log.exception("Meta send failed for bot %s", bot_id)
+            _finish(db, claim)
 
 
 # ---- WebChat ---------------------------------------------------------------

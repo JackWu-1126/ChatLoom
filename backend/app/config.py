@@ -150,3 +150,19 @@ def check_production_settings() -> None:
         problems.append("CHATLOOM_PUBLIC_BASE_URL")
     if problems:
         raise RuntimeError("Production needs these settings changed from their development defaults: " + ", ".join(problems))
+
+# Inbound webhook de-duplication (dedup.py): how many days a handled event key is remembered. LINE and Meta redeliver
+# an event for a short while only, so a week is generous. Valid: a finite number > 0 (at most 36500). An invalid value stops startup.
+def _webhook_dedup_days() -> float:
+    name = "CHATLOOM_WEBHOOK_DEDUP_DAYS"
+    raw = os.environ.get(name, "7")
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name}={raw!r} is not a number; it must be a finite number of days greater than 0") from None
+    if not (0 < value <= 36500):  # also rejects nan, 0, negatives, inf; the cap keeps `now - timedelta` from overflowing
+        raise ValueError(f"{name}={raw!r} is out of range; it must be a finite number of days greater than 0 (at most 36500)")
+    return value
+
+
+WEBHOOK_DEDUP_DAYS = _webhook_dedup_days()

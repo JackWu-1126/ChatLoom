@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -453,3 +453,20 @@ class AssignConfig(Base):
     max_open: Mapped[int] = mapped_column(Integer, default=0)  # per agent; 0 = no limit
     only_on_duty: Mapped[bool] = mapped_column(Boolean, default=True)
     last_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # round robin position
+
+
+class InboundEvent(Base):
+    """A webhook event that was claimed for processing; the unique key makes a redelivery a no-op (see dedup.py)."""
+
+    __tablename__ = "inbound_events"
+    __table_args__ = (
+        UniqueConstraint("bot_id", "channel", "event_key", name="uq_inbound_events_bot_channel_key"),
+        Index("ix_inbound_events_claimed_at", "claimed_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    channel: Mapped[str] = mapped_column(String(16))  # line / messenger / instagram
+    event_key: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(16))  # processing / done
+    claimed_at: Mapped[datetime] = mapped_column(UTCDateTime())
