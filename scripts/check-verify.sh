@@ -30,7 +30,9 @@
 #   它平常放在 $WORK/nm；只有 baseline 和前端破壞項目（檔案在 frontend/ 底下）才用 mv 換進 $WORK/p/frontend/node_modules，
 #   跑完（或中斷）馬上換回來，所以 rm -rf "$WORK/p" 時裡面永遠沒有 node_modules。
 #   前端破壞項目以 VERIFY_ONLY=frontend 只跑前端步驟（verify.sh 在這個模式絕不印 PASS）。
-# 項目之間：副本只建一次。每項跑完把被改的那個檔案從工作目錄還原，刪掉不在追蹤清單裡的產物（__pycache__、dist、資料庫…），
+# 快照：開始時把專案複製到 $WORK/src，之後還原、重建副本、判斷 NOT APPLIED 都只讀快照（範本 v5）。
+#   跑的途中改檔案或切換分支，不會混進這一輪的結果；結束時專案檔案和快照不同就印 NOTE。
+# 項目之間：副本只建一次。每項跑完把被改的那個檔案從快照還原，刪掉不在追蹤清單裡的產物（__pycache__、dist、資料庫…），
 #   再用清單和 sha1 比對整個副本；對不上就整份重建（"reset fallback"）。所以前一項的任何殘留都不會影響下一項。
 set -u
 cd "$(dirname "$0")/.."
@@ -385,14 +387,23 @@ EXPECTED="$WORK/expected.txt"
 MANIFEST_BASE="$WORK/manifest.base"
 manifest() { (cd "$WORK/p" && find . -type f -not -path './frontend/node_modules/*' -print0 | LC_ALL=C sort -z | xargs -0 sha1sum); }
 
+snapshot() {
+  rm_in_work "$WORK/src" || return 1
+  mkdir -p "$WORK/src" || return 1
+  tree_files | while IFS= read -r -d '' file; do
+    mkdir -p "$WORK/src/$(dirname "$file")" && cp -p "$file" "$WORK/src/$file" || exit 1
+  done || return 1
+  tree_files | tr '\0' '\n' | sed 's|^|./|' >"$WORK/src.list"
+  src_manifest >"$WORK/src.sha"
+}
+src_manifest() { tree_files | xargs -0 -r sha1sum; }
+
 fresh_copy() {
   safe_rm_copy
   mkdir -p "$WORK/p" || return 1
-  tree_files | while IFS= read -r -d '' file; do
-    mkdir -p "$WORK/p/$(dirname "$file")" && cp -p "$file" "$WORK/p/$file" || exit 1
-  done || return 1
+  cp -pR "$WORK/src/." "$WORK/p/" || return 1
   : >"$WORK/p/.mutation-copy" # tells verify.sh it runs inside a mutation copy
-  tree_files | tr '\0' '\n' | sed 's|^|./|' >"$EXPECTED"
+  cp "$WORK/src.list" "$EXPECTED"
   echo "./.mutation-copy" >>"$EXPECTED"
   LC_ALL=C sort -o "$EXPECTED" "$EXPECTED"
   manifest >"$MANIFEST_BASE" || return 1
@@ -403,7 +414,7 @@ RESET_FALLBACKS=0
 reset_copy() { # relative path of the file the previous item changed
   local changed="$1" extra
   release_nm
-  [ -n "$changed" ] && cp -p "$changed" "$WORK/p/$changed"
+  [ -n "$changed" ] && cp -p "$WORK/src/$changed" "$WORK/p/$changed"
   # 刪掉所有不在追蹤清單裡的檔案（__pycache__、dist、資料庫、測試輸出…）
   (cd "$WORK/p" && find . -type f -not -path './frontend/node_modules/*' | LC_ALL=C sort | comm -13 "$EXPECTED" - | tr '\n' '\0' | xargs -0 -r rm -f)
   if manifest 2>/dev/null | cmp -s - "$MANIFEST_BASE"; then
@@ -450,6 +461,7 @@ cp -r "$SRC_NM" "$NM" || env_error "cannot copy node_modules (disk full or out o
 echo "node_modules copied in $((SECONDS - START))s"
 
 START=$SECONDS
+snapshot || env_error "cannot snapshot the project"
 fresh_copy || env_error "cannot build the copy"
 echo "copy built in $((SECONDS - START))s"
 with_nm
@@ -519,7 +531,7 @@ for i in "${ORDER[@]}"; do
   LAST_FILE="$file"
   sed "$expr" "$target" >"$target.new" && mv "$target.new" "$target"
   # 比較時忽略行尾（工作目錄是 CRLF，sed 轉成 LF 後 cmp 會誤以為有改）
-  if cmp -s <(tr -d '\r' <"$file") <(tr -d '\r' <"$target"); then
+  if cmp -s <(tr -d '\r' <"$WORK/src/$file") <(tr -d '\r' <"$target"); then
     echo "NOT APPLIED: $name (sed changed nothing)"
     missed=$((missed + 1)); printf '%s\t%s\n' "$name" "not-applied" >>"$RESULTS"
     continue
@@ -574,6 +586,9 @@ for i in "${ORDER[@]}"; do
   fi
   clear_tmp
 done
+if ! src_manifest | cmp -s - "$WORK/src.sha"; then
+  echo "NOTE: project files changed during the run; these results are for the snapshot taken at the start, not the current files"
+fi
 echo "mutation loop: ${ran} run, ${skipped} already done, in $((SECONDS - RUN_START))s; reset fallbacks: $RESET_FALLBACKS; judged by focused run: ${n_focused}, by full run: ${n_full} (of which ${n_refull} after an undecided focused run)"
 
 rm -f "$STATE_DIR/fingerprint" "$RESULTS"
