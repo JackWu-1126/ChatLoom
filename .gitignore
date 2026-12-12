@@ -9,3 +9,9 @@ frontend/dist/
 .claude/worktrees/
 .claude/progress.md
 .claude/reports/
+
+# AI 團隊檔案只留本機
+/.claude/agents/
+/.claude/skills/
+/.claude/template-version
+/.claude/upgrade-candidates.md
